@@ -1150,7 +1150,57 @@ async function boot() {
     }
   }
 }
-boot();
+boot().finally(openLink);
+
+/* ---------------- deep links (from jdash, a calendar event, a bookmark) ---------------- */
+// ?job=<library id>            opens that saved job
+// ?part=<part>[&car=<car>]     opens that car's job for the part if there is one, else starts Replace a part
+// car is a saved car's id, nickname, or words from "year make model" ("Taurus", "2004 Ford Taurus").
+const words = (s = "") => String(s).toLowerCase().replace(/[^a-z0-9 ]+/g, " ").split(/\s+/).filter(Boolean)
+  .map((w) => (w.length > 3 && w.endsWith("s") && !w.endsWith("ss") ? w.slice(0, -1) : w));
+const partKey = (s = "") => words(s).filter((w) => !["replace", "replacing", "fix", "fixing", "the", "a", "my", "new"].includes(w)).join(" ");
+
+function findCar(q) {
+  const cars = state.cars || [];
+  if (!q) return selectedCar() || (cars.length === 1 ? cars[0] : null);
+  const byId = cars.find((c) => c.id === q);
+  if (byId) return byId;
+  const want = words(q);
+  return cars.find((c) => { const have = words([c.nick, c.year, c.make, c.model].join(" ")); return want.every((w) => have.includes(w)); }) || null;
+}
+
+function findJob(part, car) {
+  const key = partKey(part);
+  if (!key) return null;
+  const jobs = (state.library || []).filter((p) => !car || p.carId === car.id);
+  const exact = (p) => partKey(p.snapshot?.part) === key || partKey(p.title) === key;
+  const loose = (p) => { const have = partKey(p.title).split(" "); return key.split(" ").every((w) => have.includes(w)); };
+  const open = (p) => p.status !== "fixed";
+  return jobs.find((p) => exact(p) && open(p)) || jobs.find(exact) || jobs.find((p) => loose(p) && open(p)) || null;
+}
+
+function openLink() {
+  if (SHARE) return;
+  const q = new URLSearchParams(location.search);
+  const job = q.get("job"), part = (q.get("part") || "").trim();
+  if (!job && !part) return;
+  history.replaceState(null, "", location.pathname); // a reload doesn't start it again
+  if (job) {
+    const p = (state.library || []).find((x) => x.id === job);
+    return p ? openProject(p) : toast("That job isn't in your Library on this device yet");
+  }
+  const car = findCar(q.get("car"));
+  if (q.get("car") && !car) toast(`No saved car matches “${q.get("car")}”`);
+  const hit = findJob(part, car);
+  if (hit) return openProject(hit);
+  state.tab = "replace";
+  if (car && car.id !== state.carId) selectCar(car.id);
+  renderGarage();
+  $("#intake").open = true;
+  $("#part").value = part;
+  if (!car) return toast("Pick the car, then tap Find videos"), $("#intake").scrollIntoView({ behavior: "smooth" });
+  $("#replaceBtn").click();
+}
 
 // coming back to the tab (e.g. after using another device): pull newer cloud data
 document.addEventListener("visibilitychange", async () => {
