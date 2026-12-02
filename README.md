@@ -57,7 +57,7 @@ You need two free accounts: **[Cloudflare](https://dash.cloudflare.com/sign-up)*
 | `YOUTUBE_API_KEY` | a YouTube Data API key | Optional, only if video search ever stops working |
 
 **4. Open it**
-- Go to the `https://car-repair-helper.<your-name>.workers.dev` link shown on the worker page.
+- Go to the `https://repair.<your-name>.workers.dev` link shown on the worker page.
 - Enter your password once on each device.
 
 ✅ **You know it worked when** the Library section, which appears after you save your first repair, says **"☁️ Synced"** in its corner.

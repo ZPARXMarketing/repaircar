@@ -1,4 +1,4 @@
-name = "car-repair-helper"
+name = "repair"
 main = "src/index.js"
 compatibility_date = "2025-10-01"
 # Keep variables added in the Cloudflare dashboard when redeploying from GitHub
