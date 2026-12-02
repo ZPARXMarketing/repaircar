@@ -230,7 +230,7 @@ $("#carSave").onclick = () => {
 $("#carCancel").onclick = () => { editingCar = null; renderGarage(); };
 $("#carDelete").onclick = () => {
   const c = (state.cars || []).find((x) => x.id === editingCar);
-  if (!c || !confirm(`Delete ${carLabel(c)}? Its jobs stay in the Library.`)) return;
+  if (!c || !confirm(`Delete ${carLabel(c)}? Its jobs stay in Saved jobs.`)) return;
   state.cars = state.cars.filter((x) => x !== c);
   if (state.carId === c.id) delete state.carId;
   editingCar = null;
@@ -305,7 +305,7 @@ $("#diagnoseBtn").onclick = (e) => {
 
 $("#newBtn").onclick = () => {
   ensureInLibrary();
-  if ((state.diagnosis || state.part) && !confirm("Start a new repair? This one stays in your 📚 Library – open it from there any time.")) return;
+  if ((state.diagnosis || state.part) && !confirm("Start a new repair? This one stays in 📚 Saved jobs – open it from there any time.")) return;
   clearCurrent();
   save();
   renderAll();
@@ -670,7 +670,7 @@ async function saveStep(vid, i) {
   (state.saved ||= []).unshift({ id, vid, videoTitle: video.title, step: { ...s }, stepNo: i + 1, note, hasImg: !!img, at: Date.now() });
   save();
   renderSaved();
-  toast("⭐ Saved – see “Saved photos” at the top");
+  toast("⭐ Saved – see “Saved photos” at the bottom");
 }
 
 function renderSaved() {
@@ -698,7 +698,7 @@ function renderProject() {
   el.innerHTML = `
     <div class="project-head">
       <div><span class="muted">Current repair</span><h2>${esc(projectTitle())}</h2>
-        ${item ? `<span class="badge ${item.status}">${item.status === "fixed" ? "✅ Fixed" : "🔧 In progress"}</span> <span class="muted">· auto-saved in your Library</span>` : ""}
+        ${item ? `<span class="badge ${item.status}">${item.status === "fixed" ? "✅ Fixed" : "🔧 In progress"}</span> <span class="muted">· auto-saved to Saved jobs</span>` : ""}
       </div>
       <div class="row">
         ${item?.status === "fixed" ? `<button id="markOpen">Reopen</button>` : `<button id="markFixed">✅ Mark fixed</button>`}
@@ -722,7 +722,7 @@ function addToLibrary(status, quiet = false) {
   save();
   renderProject();
   renderLibrary();
-  if (!quiet) toast(status === "fixed" ? "✅ Marked fixed and saved to your Library" : "📚 Saved to your Library");
+  if (!quiet) toast(status === "fixed" ? "✅ Marked fixed and saved to Saved jobs" : "📚 Saved to your jobs");
 }
 
 function setStatus(item, status) {
@@ -736,40 +736,134 @@ function setStatus(item, status) {
 
 const carName = (c = {}) => [c.year, c.make, c.model].filter(Boolean).join(" ");
 const fmtDate = (t) => (t ? new Date(t).toLocaleDateString() : "");
+// "today", "yesterday", "3 days ago", then a plain date
+const ago = (t) => {
+  if (!t) return "";
+  const d = Math.floor((new Date().setHours(0, 0, 0, 0) - new Date(t).setHours(0, 0, 0, 0)) / 86400000);
+  return d <= 0 ? "today" : d === 1 ? "yesterday" : d < 7 ? `${d} days ago` : fmtDate(t);
+};
+
+/* Saved jobs: search, filter by status, sort, grouped In progress → Fixed. View choices stay on this device. */
+const libView = Object.assign({ q: "", status: "all", sort: "updated" }, JSON.parse(localStorage.getItem("libView") || "{}"));
+const saveLibView = () => localStorage.setItem("libView", JSON.stringify({ status: libView.status, sort: libView.sort }));
+const libMore = {}; // group -> showing everything
+const LIB_PAGE = 5;
+const jobKind = (p) => (p.snapshot?.diagnosis ? "🩺 Diagnosed" : "🔧 Replace");
+const jobText = (p) => {
+  const s = p.snapshot || {};
+  return [p.title, p.notes, s.part, s.symptoms, carLabel(s.car), carName(s.car), s.problem?.name, ...(s.diagnosis?.problems || []).map((x) => x.name)].filter(Boolean).join(" ").toLowerCase();
+};
+const libScope = () => {
+  const all = state.library || [];
+  const car = selectedCar();
+  return { all, car, items: car && !state.libAll ? all.filter((p) => p.carId === car.id) : all };
+};
 
 function renderLibrary() {
   const el = $("#library");
-  const all = state.library || [];
-  const car = selectedCar();
-  const items = car && !state.libAll ? all.filter((p) => p.carId === car.id) : all;
+  const { all, car, items } = libScope();
+  $("#jobsBtn").classList.toggle("hidden", !all.length);
   if (!all.length) return el.classList.add("hidden");
-  sec(el, "library", `📚 ${car && !state.libAll ? `${esc(carLabel(car))} jobs` : "All jobs"} <span class="muted">(${items.length})</span>`, `<span id="syncBadge">${SYNC ? "☁️ Synced" : "This device only"}</span>`, `
-    ${car && all.length !== items.length || state.libAll ? `<div><button class="quiet" id="libAll">${state.libAll ? "Show only this car" : `Show all cars (${all.length})`}</button></div>` : ""}
-    ${items.length ? "" : `<p class="muted">No jobs for this car yet.</p>`}
-    <div class="lib-grid">${items.map((p, k) => {
-      const vids = Object.keys(p.snapshot?.breakdowns || {});
-      return `
-      <div class="lib-item ${p.id === state.currentId ? "on" : ""}">
-        <div class="lib-thumb">${vids.length ? `<img src="${photos[shotKey(vids[0], 0)] || `https://i.ytimg.com/vi/${vids[0]}/mqdefault.jpg`}" alt="">` : "🔧"}</div>
-        <div class="lib-body">
-          <span class="badge ${p.status}">${p.status === "fixed" ? "✅ Fixed" : "🔧 In progress"}</span>
-          <b>${esc(p.title)}</b>
-          <div class="muted">${esc(carName(p.snapshot?.car))} · ${p.status === "fixed" ? "fixed " + fmtDate(p.fixedAt) : "started " + fmtDate(p.created)} · ${vids.length} video${vids.length === 1 ? "" : "s"}</div>
-          ${p.notes ? `<div class="note">📝 ${esc(p.notes.slice(0, 140))}${p.notes.length > 140 ? "…" : ""}</div>` : ""}
-          <div class="row" style="margin-top:var(--space-1)">
-            <button data-open="${k}">${p.id === state.currentId ? "Open ✔" : "Open"}</button>
-            ${SYNC ? `<button data-share="${k}">🔗 Share link</button>` : ""}
-            <button data-del="${k}">🗑</button>
+  const n = (st) => items.filter((p) => p.status === st).length;
+  const scoped = car && !state.libAll;
+  sec(el, "library", `📚 Saved jobs <span class="muted">(${items.length})</span>`, `<span id="syncBadge">${SYNC ? "☁️ Synced" : "This device only"}</span>`, `
+    ${car && (all.length !== items.length || state.libAll) ? `<div class="seg seg-sm" role="tablist" aria-label="Which car">
+      <button role="tab" data-scope="car" aria-selected="${!!scoped}">${esc(carLabel(car))} (${all.filter((p) => p.carId === car.id).length})</button>
+      <button role="tab" data-scope="all" aria-selected="${!scoped}">All cars (${all.length})</button></div>` : ""}
+    ${items.length ? `<div class="lib-tools">
+      <input id="libQ" type="search" placeholder="🔍 Search jobs, parts, notes…" value="${esc(libView.q)}" aria-label="Search jobs" />
+      <div class="seg seg-sm" role="tablist" aria-label="Status">
+        ${[["all", "All", items.length], ["in_progress", "🔧 In progress", n("in_progress")], ["fixed", "✅ Fixed", n("fixed")]].map(([k, l, c]) =>
+          `<button role="tab" data-status="${k}" aria-selected="${libView.status === k}">${l} <span class="count">${c}</span></button>`).join("")}
+      </div>
+      <label class="sort">Sort
+        <select id="libSort">${[["updated", "Last worked on"], ["created", "Newest first"], ["oldest", "Oldest first"], ["title", "A–Z"]].map(([k, l]) =>
+          `<option value="${k}" ${libView.sort === k ? "selected" : ""}>${l}</option>`).join("")}</select>
+      </label>
+    </div>` : ""}
+    <div id="libList"></div>`, true);
+  el.querySelectorAll("[data-scope]").forEach((b) => (b.onclick = () => { state.libAll = b.dataset.scope === "all"; save(); renderLibrary(); }));
+  el.querySelectorAll("[data-status]").forEach((b) => (b.onclick = () => { libView.status = b.dataset.status; saveLibView(); renderLibrary(); }));
+  if ($("#libQ")) $("#libQ").oninput = (e) => { libView.q = e.target.value; renderLibList(); };
+  if ($("#libSort")) $("#libSort").onchange = (e) => { libView.sort = e.target.value; saveLibView(); renderLibList(); };
+  renderLibList();
+}
+
+function renderLibList() {
+  const box = $("#libList");
+  if (!box) return;
+  const { all, car, items } = libScope();
+  const q = libView.q.trim().toLowerCase();
+  let list = items.filter((p) => (libView.status === "all" || p.status === libView.status) && (!q || q.split(/\s+/).every((w) => jobText(p).includes(w))));
+  const by = {
+    updated: (a, b) => (b.updated || b.created || 0) - (a.updated || a.created || 0),
+    created: (a, b) => (b.created || 0) - (a.created || 0),
+    oldest: (a, b) => (a.created || 0) - (b.created || 0),
+    title: (a, b) => String(a.title).localeCompare(String(b.title)),
+  }[libView.sort] || (() => 0);
+  list = [...list].sort(by);
+
+  if (!items.length) {
+    box.innerHTML = `<div class="empty"><b>No jobs for ${esc(carLabel(car))} yet.</b><span class="muted">Open <b>My cars</b> above and pick 🔧 Replace a part or 🩺 Diagnose a problem. Every job saves here automatically.</span></div>`;
+    return;
+  }
+  if (!list.length) {
+    box.innerHTML = `<div class="empty"><b>No jobs match${q ? ` “${esc(libView.q.trim())}”` : ""}${libView.status !== "all" ? ` in ${libView.status === "fixed" ? "Fixed" : "In progress"}` : ""}.</b><button id="libClear">Show all jobs</button></div>`;
+    $("#libClear").onclick = () => { libView.q = ""; libView.status = "all"; saveLibView(); renderLibrary(); };
+    return;
+  }
+  const showCar = !car || state.libAll;
+  const row = (p) => {
+    const s = p.snapshot || {};
+    const vids = Object.keys(s.breakdowns || {});
+    const cur = p.id === state.currentId;
+    const cost = s.problem?.parts_cost || s.problem?.shop_cost;
+    const thumb = vids.length ? `<img src="${photos[shotKey(vids[0], 0)] || `https://i.ytimg.com/vi/${vids[0]}/mqdefault.jpg`}" alt="" loading="lazy">` : `<span>${s.diagnosis ? "🩺" : "🔧"}</span>`;
+    return `
+      <li class="job ${cur ? "on" : ""} ${p.status}">
+        <div class="job-main" role="button" tabindex="0" data-open="${esc(p.id)}" aria-label="Open ${esc(p.title)}">
+          <div class="lib-thumb">${thumb}</div>
+          <div class="job-body">
+            <div class="job-title"><b>${esc(p.title)}</b>${cur ? `<span class="now">Open now</span>` : ""}</div>
+            <div class="job-meta">
+              <span class="badge ${p.status}">${p.status === "fixed" ? "✅ Fixed" : "🔧 In progress"}</span>
+              <span class="tag">${jobKind(p)}</span>
+              ${showCar ? `<span class="tag">🚗 ${esc(carLabel(s.car))}</span>` : ""}
+            </div>
+            <div class="muted">${p.status === "fixed" ? `Fixed ${ago(p.fixedAt)}` : `Last worked on ${ago(p.updated || p.created)}`} · ${vids.length} video${vids.length === 1 ? "" : "s"}${cost ? ` · ${[s.problem.parts_cost && `<span class="nw">🔩 Parts ${esc(s.problem.parts_cost)}</span>`, s.problem.shop_cost && `<span class="nw">🏪 Shop ${esc(s.problem.shop_cost)}</span>`].filter(Boolean).join(" · ")}` : ""}</div>
+            ${p.notes ? `<div class="job-note">📝 ${esc(p.notes)}</div>` : ""}
           </div>
         </div>
-      </div>`;
-    }).join("")}</div>`, true);
-  if ($("#libAll")) $("#libAll").onclick = () => { state.libAll = !state.libAll; save(); renderLibrary(); };
-  el.querySelectorAll("[data-open]").forEach((b) => (b.onclick = () => openProject(items[b.dataset.open])));
-  el.querySelectorAll("[data-share]").forEach((b) => (b.onclick = () => shareProject(items[b.dataset.share], b)));
-  el.querySelectorAll("[data-del]").forEach((b) => (b.onclick = () => {
-    const p = items[b.dataset.del];
-    if (!confirm(`Delete “${p.title}” from your Library?`)) return;
+        <div class="job-actions">
+          ${SYNC ? `<button data-share="${esc(p.id)}" title="Share link" aria-label="Share link">🔗</button>` : ""}
+          <button data-del="${esc(p.id)}" title="Delete job" aria-label="Delete job">🗑</button>
+        </div>
+      </li>`;
+  };
+  const group = (key, title, arr) => {
+    if (!arr.length) return "";
+    const shown = libMore[key] || arr.length <= LIB_PAGE + 1 ? arr : arr.slice(0, LIB_PAGE);
+    return `<div class="job-group">
+      ${title ? `<h3 class="group-h">${title} <span class="muted">${arr.length}</span></h3>` : ""}
+      <ul class="jobs">${shown.map(row).join("")}</ul>
+      ${shown.length < arr.length ? `<button class="quiet" data-more="${key}">Show ${arr.length - shown.length} more</button>` : ""}
+    </div>`;
+  };
+  // "All" + a date sort: in-progress jobs first, finished ones below
+  box.innerHTML = libView.status === "all" && libView.sort !== "title"
+    ? group("in_progress", "🔧 In progress", list.filter((p) => p.status !== "fixed")) + group("fixed", "✅ Fixed", list.filter((p) => p.status === "fixed"))
+    : group(libView.status, "", list);
+
+  const find = (id) => all.find((p) => p.id === id);
+  box.querySelectorAll("[data-open]").forEach((n) => {
+    n.onclick = () => openProject(find(n.dataset.open));
+    n.onkeydown = (e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), openProject(find(n.dataset.open)));
+  });
+  box.querySelectorAll("[data-more]").forEach((b) => (b.onclick = () => { libMore[b.dataset.more] = true; renderLibList(); }));
+  box.querySelectorAll("[data-share]").forEach((b) => (b.onclick = () => shareProject(find(b.dataset.share), b)));
+  box.querySelectorAll("[data-del]").forEach((b) => (b.onclick = () => {
+    const p = find(b.dataset.del);
+    if (!confirm(`Delete “${p.title}” from your saved jobs?`)) return;
     state.library = all.filter((x) => x !== p);
     if (state.currentId === p.id) delete state.currentId;
     save();
@@ -777,6 +871,8 @@ function renderLibrary() {
     renderProject();
   }));
 }
+
+$("#jobsBtn").onclick = () => { openSec("library"); $("#library").scrollIntoView({ behavior: "smooth" }); };
 
 function openProject(p) {
   if (p.id === state.currentId) return $("#project").scrollIntoView({ behavior: "smooth" });
