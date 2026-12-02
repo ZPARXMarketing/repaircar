@@ -30,7 +30,7 @@ Then pick one of two paths:
 | Tap **Steps + photos**: an AI watches the video and writes every step with tools, parts and torque specs | Tap **🔧 Fix it** on a problem to jump into Replace-a-part with the part filled in |
 | On a computer, **Make step photos** screenshots every step, with the part boxed in orange | If a problem is hard to check by yourself, **🎥 Show me how to check** finds testing videos |
 
-Every job is **auto-saved** to that car's list. Add notes, mark it **✅ fixed**, **⭐ save** key photos, and send a **🔗 share link**. It all syncs to your other devices.
+Every job is **auto-saved** to **📚 Saved jobs**, right under My cars: search it, filter In progress / Fixed, sort by last worked on, or switch to All cars. Add notes, mark it **✅ fixed**, **⭐ save** key photos, and send a **🔗 share link**. It all syncs to your other devices.
 
 ---
 
@@ -53,14 +53,14 @@ You need two free accounts: **[Cloudflare](https://dash.cloudflare.com/sign-up)*
 | Name | Value | Required? |
 | --- | --- | --- |
 | `OPENROUTER_API_KEY` | the key from step 1 | ✅ **Yes**, nothing works without it |
-| `APP_PASSWORD` | any password you make up | ✅ **Yes**, it locks your site and turns on sync and the Library |
+| `APP_PASSWORD` | any password you make up | ✅ **Yes**, it locks your site and turns on sync and Saved jobs |
 | `YOUTUBE_API_KEY` | a YouTube Data API key | Optional, only if video search ever stops working |
 
 **4. Open it**
 - Go to the `https://car-repair-helper.<your-name>.workers.dev` link shown on the worker page.
 - Enter your password once on each device.
 
-✅ **You know it worked when** the Library section, which appears after you save your first repair, says **"☁️ Synced"** in its corner.
+✅ **You know it worked when** the **📚 Saved jobs** section, which appears after you save your first repair, says **"☁️ Synced"** in its corner.
 
 ---
 
@@ -77,9 +77,9 @@ You need two free accounts: **[Cloudflare](https://dash.cloudflare.com/sign-up)*
 
 | You want to… | Do this | Safe? |
 | --- | --- | --- |
-| Show a friend how you fixed something | Open the repair in your **📚 Library → 🔗 Share link** and send that link | ✅ Yes. They see only that repair and can't change anything. |
+| Show a friend how you fixed something | Open the repair in your **📚 Saved jobs → 🔗** (share button on the job) and send that link | ✅ Yes. They see only that repair and can't change anything. |
 | Let a friend use the app for their car | Send them **this GitHub page** so they click **Deploy** and get their own copy | ✅ Yes. Their copy, their key, their data. |
-| Give someone your site **and** password | Only for people you fully trust, like family | ⚠️ They spend **your** AI credit and can see and edit **your** Library |
+| Give someone your site **and** password | Only for people you fully trust, like family | ⚠️ They spend **your** AI credit and can see and edit **your** saved jobs |
 | Post your site link publicly | Fine **if** `APP_PASSWORD` is set | ⚠️ Without a password, anyone can spend your credit |
 
 ---
@@ -91,7 +91,7 @@ You need two free accounts: **[Cloudflare](https://dash.cloudflare.com/sign-up)*
 | Diagnose symptoms | < 1¢ |
 | Find and order videos | < 1¢ |
 | AI watches one video and writes the steps | ~2¢ |
-| Step photos, Library, sync, share links | Free |
+| Step photos, saved jobs, sync, share links | Free |
 | Cloudflare hosting | Free for personal use |
 
 ---
@@ -102,7 +102,7 @@ You need two free accounts: **[Cloudflare](https://dash.cloudflare.com/sign-up)*
 | --- | --- |
 | "OPENROUTER_API_KEY is not set" | Step 3: add the key as a **Secret**, then redeploy |
 | Your key/password disappeared after an update | You added it as **Text**. Add it again as **Secret**. |
-| Library says **"This device only"** | `APP_PASSWORD` is missing, **or** the worker has no **KV binding** named `STORE`. Check under **Settings → Bindings**, then add a KV namespace named `STORE`. |
+| Saved jobs says **"This device only"** | `APP_PASSWORD` is missing, **or** the worker has no **KV binding** named `STORE`. Check under **Settings → Bindings**, then add a KV namespace named `STORE`. |
 | No **"Make step photos"** button | You're on a phone. Screenshots need a computer browser (Chrome or Edge works best). On a phone, tap any step to play that moment. |
 | Black or blank step photos | Click **📸 Redo photos** and keep the tab open and on screen while it runs |
 | "No videos found" | Try again. If it keeps happening, add a `YOUTUBE_API_KEY`. |

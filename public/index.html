@@ -26,6 +26,7 @@
   <header>
     <h1>🔧 Car Repair Helper</h1>
     <div class="row">
+      <button id="jobsBtn" class="ghost hidden" title="Saved jobs">📚<span class="lbl"> Jobs</span></button>
       <button id="collapseAll" class="ghost" title="Collapse every section">⇕<span class="lbl"> Collapse all</span></button>
       <button id="newBtn" class="ghost" title="New repair">+<span class="lbl"> New repair</span></button>
     </div>
@@ -69,6 +70,9 @@
       </div>
     </details>
 
+    <!-- 📚 Saved jobs: right under My cars so they're the first thing you see -->
+    <section id="library" class="hidden"></section>
+
     <!-- Current repair: notes, save to library, mark fixed -->
     <section id="project" class="hidden"></section>
 
@@ -80,9 +84,6 @@
 
     <!-- Step 4: breakdown of one video -->
     <section id="breakdown" class="hidden"></section>
-
-    <!-- 📚 Jobs for the selected car -->
-    <section id="library" class="hidden"></section>
 
     <!-- Saved ⭐ photos -->
     <section id="saved" class="hidden"></section>
