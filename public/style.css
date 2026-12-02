@@ -175,3 +175,18 @@ select { min-height: var(--target-min); padding: 0 var(--space-2); border: 2px s
 @media (max-width: 600px) { .job-main { grid-template-columns: 1fr; padding: var(--space-2); } .job .lib-thumb { display: none; } .job-actions { padding: var(--space-1); } .seg-sm button { padding: 0 var(--space-1); } }
 .empty { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); padding: var(--space-4); border: 2px dashed var(--line); border-radius: var(--radius-md); }
 .nw { white-space: nowrap; }
+
+/* ---------- parts + prices ---------- */
+.parts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.part { border: 2px solid var(--line); border-radius: var(--radius-md); background: var(--bg); padding: var(--space-2) var(--space-3); display: flex; flex-direction: column; gap: var(--space-2); }
+.part-head { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.part-head .grow { flex: 1; min-width: 0; }
+.stores { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.stores .store { display: inline-flex; align-items: center; min-height: var(--target-min); padding: 0 var(--space-3); border: 2px solid var(--line); border-radius: var(--radius-pill); background: var(--surface); font-size: .875em; font-weight: 500; text-decoration: none; }
+.stores .store:first-child { border-color: var(--accent); font-weight: 600; }
+.paid-row { display: grid; grid-template-columns: minmax(150px, 220px) 1fr; gap: var(--space-2); }
+.paid { display: flex; align-items: center; gap: var(--space-1); font-weight: 600; white-space: nowrap; }
+.paid input { font-variant-numeric: tabular-nums; }
+.totals { display: flex; gap: var(--space-4); flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+.totals:empty { display: none; }
+@media (max-width: 520px) { .paid-row { grid-template-columns: 1fr; } }

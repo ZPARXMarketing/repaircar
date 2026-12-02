@@ -30,6 +30,8 @@ Then pick one of two paths:
 | Tap **Steps + photos**: an AI watches the video and writes every step with tools, parts and torque specs | Tap **🔧 Fix it** on a problem to jump into Replace-a-part with the part filled in |
 | On a computer, **Make step photos** screenshots every step, with the part boxed in orange | If a problem is hard to check by yourself, **🎥 Show me how to check** finds testing videos |
 
+**🔩 Parts & prices:** each job lists the parts it needs (from the part you typed and the videos). Tap **💲 Price them** for a rough price range per part, then tap a store (RockAuto, AutoZone, O'Reilly, Advance, Amazon, eBay, or 🔎 Compare) to see today's real price for your car. Type what you paid and it totals it on the job.
+
 Every job is **auto-saved** to **📚 Saved jobs**, right under My cars: search it, filter In progress / Fixed, sort by last worked on, or switch to All cars. Add notes, mark it **✅ fixed**, **⭐ save** key photos, and send a **🔗 share link**. It all syncs to your other devices.
 
 ---
@@ -90,6 +92,7 @@ You need two free accounts: **[Cloudflare](https://dash.cloudflare.com/sign-up)*
 | --- | --- |
 | Diagnose symptoms | < 1¢ |
 | Find and order videos | < 1¢ |
+| Price a job's parts | < 1¢ |
 | AI watches one video and writes the steps | ~2¢ |
 | Step photos, saved jobs, sync, share links | Free |
 | Cloudflare hosting | Free for personal use |
