@@ -30,6 +30,10 @@ Then pick one of two paths:
 | Tap **Steps + photos**: an AI watches the video and writes every step with tools, parts and torque specs | Tap **🔧 Fix it** on a problem to jump into Replace-a-part with the part filled in |
 | On a computer, **Make step photos** screenshots every step, with the part boxed in orange | If a problem is hard to check by yourself, **🎥 Show me how to check** finds testing videos |
 
+**🏠 Home board:** the app opens on **Pick up where you left off** (one tap back into your last job), then every job on a board that matches how a repair really goes: **Figure out → Get parts → Ready to wrench → Fixed**. Jobs move on their own: picking a fix moves it to Get parts, ticking every part **Got it** (or **I have all the parts**) moves it to Ready, finishing the last step moves it to Fixed. On a phone you see one stage at a time (tap the stage pills); on an iPad you see all four columns. With more than one car, tap a car to see just its jobs. **📚 All jobs · search** under the board still searches, filters and sorts everything.
+
+**🧰 Workbench:** one list of **Job steps** for the whole job, matched across every video you got steps for (one extra quick AI pass lines them up). On each step you get a big photo, a strip to flip through that video's other moments, and **Same step, other videos**. Tap **Job step 3 of 9 ▾** to see every step and how many videos show it, or **Compare** to see one step in every video side by side and **Use** the clearest one. Tap the photo to play the video from that moment. Parts, tools and notes sit in the drawer at the bottom. On an iPad: steps on the left, the video in the middle (one tab per video), the other videos on the right.
+
 **🔩 Parts & prices:** each job lists the parts it needs (from the part you typed and the videos). Tap **💲 Price them** for a rough price range per part, then tap a store (RockAuto, AutoZone, O'Reilly, Advance, Amazon, eBay, or 🔎 Compare) to see today's real price for your car. Type what you paid and it totals it on the job.
 
 Every job is **auto-saved** to **📚 Saved jobs**, right under My cars: search it, filter In progress / Fixed, sort by last worked on, or switch to All cars. Add notes, mark it **✅ fixed**, **⭐ save** key photos, and send a **🔗 share link**. It all syncs to your other devices.
@@ -92,6 +96,7 @@ You need two free accounts: **[Cloudflare](https://dash.cloudflare.com/sign-up)*
 | --- | --- |
 | Diagnose symptoms | < 1¢ |
 | Find and order videos | < 1¢ |
+| Match steps across videos (Workbench, once per set of videos) | < 1¢ |
 | Price a job's parts | < 1¢ |
 | AI watches one video and writes the steps | ~2¢ |
 | Step photos, saved jobs, sync, share links | Free |
@@ -127,6 +132,7 @@ This is an AI helper, **not a mechanic**. It can be wrong about diagnoses, torqu
 - **AI:** OpenRouter. `MODEL` (default `deepseek/deepseek-v4.1-flash`, falls back to `FALLBACK_MODEL` = Claude Haiku 5.5) handles diagnosis, video ordering and Q&A. `VIDEO_MODEL` (default `google/gemini-3.8-flash`) watches the YouTube videos. `PHOTO_MODEL` (default Claude Haiku 5.5) checks that each step photo really shows the part. Change them in `wrangler.toml`.
 - **Storage:** Workers KV (`STORE`, created automatically on deploy) for sync and share links. IndexedDB in the browser keeps a local copy of photos.
 - **Design:** the [Legible design system](https://github.com/ZPARXMarketing/Legible-DesignSystem) is copied into `public/legible/`. That includes its tokens, component CSS and the **Aa** reader panel (themes, text size, contrast).
+- **Views:** `/` is the Home board, `/#job` the job page, `/#bench` the Workbench, `/#cars` My cars. Code: `public/home.js` (board + stage rules), `public/bench.js` (Workbench), `public/app.js` (everything else). `POST /api/jobsteps` merges several videos' steps into one job-step list (`MODEL`, text only).
 - **Deep links** (for a calendar event, a to-do app, a bookmark): `/?job=<id>` opens that saved job. `/?part=rear drum brakes&car=Taurus` opens that car's job for the part if one exists, else starts **Replace a part** for it. `car` is a saved car's id, nickname, or words from its year/make/model; leave it out to use the selected car. The link is cleared once used, so a reload doesn't start it again.
 - **Run locally:** copy `.dev.vars.example` to `.dev.vars`, fill it in, then run `npm install` and `npm run dev`.
 - **Deploy from a terminal:**

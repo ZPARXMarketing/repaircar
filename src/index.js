@@ -6,6 +6,7 @@
 //   POST /api/pickframe  -> which of a few candidate screenshots best shows a step's part (+ box)
 //   POST /api/ask        -> free-form follow-up question
 //   POST /api/prices     -> estimated price range per part (AI estimate, no live store prices)
+//   POST /api/jobsteps   -> one shared "Job steps" list matched across several videos' steps (Workbench sync)
 //   GET  /api/config     -> whether a password is required / sync is on
 //   GET|PUT /api/sync, GET|PUT|DELETE /api/photo, POST /api/share  -> cloud sync (KV)
 //   GET  /api/shared/<token>  -> public read-only project for share links
@@ -55,6 +56,8 @@ export default {
           return json(await ask(env, body));
         case "/api/prices":
           return json(await prices(env, body));
+        case "/api/jobsteps":
+          return json(await jobSteps(env, body));
         default:
           return json({ error: "Not found" }, 404);
       }
@@ -335,6 +338,58 @@ Rules:
       };
     });
   return { parts };
+}
+
+/* ----------------------------- job steps (sync steps across videos) ----------------------------- */
+// Each video already has its own steps (/api/breakdown). This merges them into ONE list of job steps
+// in the order the owner does the work, and tags every video step with the job step it belongs to,
+// so the Workbench can show "step 3" from every video at its own timestamp. Text-only (cheap).
+// In:  {car, job, videos:[{id, title, channel, steps:[{t, title, detail}]}]}
+// Out: {steps:[{title, detail, tools:[], refs:[{vid, s (index into that video's steps), tip}]}]}
+async function jobSteps(env, { car, job = "", videos = [] }) {
+  const clip = (x, n) => String(x || "").slice(0, n);
+  videos = (Array.isArray(videos) ? videos : [])
+    .filter((v) => /^[\w-]{11}$/.test(v?.id || "") && Array.isArray(v.steps) && v.steps.length)
+    .slice(0, 8);
+  if (videos.length < 2) throw new Error("Need at least 2 videos with steps");
+  const listing = videos
+    .map((v, vi) => `Video ${vi + 1}: "${clip(v.title, 120)}" (${clip(v.channel, 60)})\n` +
+      v.steps.slice(0, 40).map((s, si) => `  ${si + 1}. [${Math.round(Number(s.t) || 0)}s] ${clip(s.title, 100)} – ${clip(s.detail, 220)}`).join("\n"))
+    .join("\n\n");
+  const out = await llm(env, [
+    {
+      role: "system",
+      content: `You merge several repair videos' step lists into ONE shared list of "job steps" for the owner's actual job, so they can see what every video shows for the same step.
+Return ONLY JSON:
+{"steps":[{"title":"short job step title","detail":"what to do, 1-2 sentences, combining the videos","tools":["tools/socket sizes for this step"],"refs":[{"v":video number,"s":step number in that video,"tip":"max 8 words: what this video adds for this step, e.g. 'breaker bar makes it easier'"}]}]}
+Rules:
+- Order job steps in the order the owner does the work on THIS car.
+- refs list every video step that shows this job step. Each video step belongs to at most ONE job step. One job step may take several steps from the same video.
+- A step only one video shows is still a job step if it is real work. Drop intros, talking, sponsor bits and end screens.
+- Never invent a step no video shows: every job step needs at least one ref.
+- 5-25 job steps. Only use video and step numbers from the list.`,
+    },
+    { role: "user", content: `Vehicle: ${carString(car)}\nJob: ${clip(job, 200)}\n\n${listing}` },
+  ], { maxTokens: 6000 });
+
+  const used = new Set();
+  const steps = (Array.isArray(out.steps) ? out.steps : [])
+    .map((st) => {
+      const refs = (Array.isArray(st?.refs) ? st.refs : [])
+        .map((r) => ({ vi: Math.round(Number(r?.v)) - 1, si: Math.round(Number(r?.s)) - 1, tip: clip(r?.tip, 80) }))
+        .filter(({ vi, si }) => videos[vi] && si >= 0 && si < Math.min(40, videos[vi].steps.length))
+        .filter(({ vi, si }) => !used.has(`${vi}:${si}`) && used.add(`${vi}:${si}`))
+        .map(({ vi, si, tip }) => ({ vid: videos[vi].id, s: si, tip }));
+      return {
+        title: clip(st?.title, 100),
+        detail: clip(st?.detail, 500),
+        tools: (Array.isArray(st?.tools) ? st.tools : []).map((x) => clip(x, 60)).filter(Boolean).slice(0, 8),
+        refs,
+      };
+    })
+    .filter((st) => st.title && st.refs.length);
+  if (!steps.length) throw new Error("Couldn't match the videos' steps – try again");
+  return { steps };
 }
 
 /* ----------------------------- YouTube search ----------------------------- */

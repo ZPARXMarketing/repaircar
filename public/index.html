@@ -24,15 +24,19 @@
 </head>
 <body>
   <header>
-    <h1>🔧 Car Repair Helper</h1>
+    <h1>🔧 Car Repair<span class="lbl"> Helper</span></h1>
     <div class="row">
-      <button id="jobsBtn" class="ghost hidden" title="Saved jobs">📚<span class="lbl"> Jobs</span></button>
+      <button id="homeBtn" class="ghost" title="Home board">🏠<span class="lbl"> Home</span></button>
+      <button id="carsBtn" class="ghost" title="My cars">🚗<span class="lbl"> Cars</span></button>
       <button id="collapseAll" class="ghost" title="Collapse every section">⇕<span class="lbl"> Collapse all</span></button>
-      <button id="newBtn" class="ghost" title="New repair">+<span class="lbl"> New repair</span></button>
+      <button id="newBtn" class="primary" title="New repair">＋<span class="lbl"> New</span></button>
     </div>
   </header>
 
   <main>
+    <!-- Home: Pick up where you left off + the job board (Figure out → Get parts → Ready to wrench → Fixed) -->
+    <section id="home"></section>
+
     <!-- Step 1: pick a car, then Replace a part or Diagnose -->
     <details id="intake" class="card sec" open>
       <summary><h2 class="grow">My cars</h2><span class="meta" id="intakeMeta"></span></summary>
@@ -70,7 +74,7 @@
       </div>
     </details>
 
-    <!-- 📚 Saved jobs: right under My cars so they're the first thing you see -->
+    <!-- 📚 All jobs: search, filter, sort (on Home, under the board) -->
     <section id="library" class="hidden"></section>
 
     <!-- Current repair: notes, save to library, mark fixed -->
@@ -92,6 +96,9 @@
     <section id="saved" class="hidden"></section>
   </main>
 
+  <!-- Workbench: synced job steps across every video -->
+  <div id="bench"></div>
+
   <div id="lightbox" class="hidden"></div>
   <div id="toast" class="hidden"></div>
 
@@ -100,6 +107,8 @@
   <script type="module" src="/legible/legible-reader.js"></script>
 
   <script src="https://www.youtube.com/iframe_api"></script>
+  <script src="/home.js"></script>
+  <script src="/bench.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>
