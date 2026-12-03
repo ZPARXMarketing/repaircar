@@ -308,3 +308,28 @@ input[type="checkbox"] { width: 24px; height: 24px; min-height: 0; padding: 0; m
 .bn-pick { white-space: nowrap; }
 @media (max-width: 600px) { .bn-bar { gap: var(--space-1); } .bn-bar .lbl { display: none; } }
 @media (max-width: 600px) { header h1 .lbl, header #collapseAll { display: none; } header .row { flex-wrap: nowrap; } }
+
+/* ---------- busy buttons + AI activity meter (top right, next to Aa) ---------- */
+/* A busy button keeps readable text: dark ink on the plain surface, accent outline (was near-white on light blue in dark mode). */
+button.is-busy, button.is-busy:disabled { background: var(--surface); color: var(--ink); border: 2px dashed var(--accent); }
+button.primary:active:not(:disabled) { filter: brightness(.88); }
+button { -webkit-tap-highlight-color: transparent; }
+#aiMeter { position: fixed; top: 12px; right: 64px; z-index: 40; display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: var(--target-min); padding: 0 var(--space-2); background: var(--surface); color: var(--ink); border: 2px solid var(--accent); font-weight: 600; }
+#aiMeter .spinner { margin-right: 0; }
+#aiMeter[data-state="failed"], #aiMeter .ai-bad { color: var(--danger); }
+#aiMeter[data-state="failed"] { border-color: var(--danger); }
+#aiMeter[data-state="done"] { color: var(--success); border-color: var(--success); }
+body.has-ai > header, body.has-ai .bn-bar { padding-right: 150px; }
+#aiPanel { position: fixed; top: 64px; right: 12px; z-index: 41; width: min(380px, calc(100vw - 24px)); max-height: calc(100vh - 80px); overflow: auto; background: var(--surface); color: var(--ink); border: 2px solid var(--line); border-radius: var(--radius-lg); box-shadow: 0 8px 28px rgba(0,0,0,.35); }
+.ai-head { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3); border-bottom: 2px solid var(--line); }
+.ai-head .muted { white-space: nowrap; }
+.ai-list { list-style: none; margin: 0; padding: 0; }
+.ai-row { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--line); }
+.ai-row:last-child { border-bottom: 0; }
+.ai-ico { flex: none; width: 1.4em; text-align: center; }
+.ai-row.done .ai-ico { color: var(--success); }
+.ai-row.failed .ai-ico { color: var(--danger); }
+.ai-txt { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ai-row button { flex: none; }
+.ai-foot { padding: var(--space-1) var(--space-3); text-align: right; }
+@media (max-width: 600px) { #aiMeter .ai-lbl { display: none; } header h1 { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; } body.has-ai > header, body.has-ai .bn-bar { padding-right: 124px; } }
