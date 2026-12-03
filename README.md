@@ -32,7 +32,7 @@ Then pick one of two paths:
 
 **🏠 Home board:** the app opens on **Pick up where you left off** (one tap back into your last job), then every job on a board that matches how a repair really goes: **Figure out → Get parts → Ready to wrench → Fixed**. Jobs move on their own: picking a fix moves it to Get parts, ticking every part **Got it** (or **I have all the parts**) moves it to Ready, finishing the last step moves it to Fixed. On a phone you see one stage at a time (tap the stage pills); on an iPad you see all four columns. With more than one car, tap a car to see just its jobs. **📚 All jobs · search** under the board still searches, filters and sorts everything.
 
-**🧰 Workbench:** one list of **Job steps** for the whole job, matched across every video you got steps for (one extra quick AI pass lines them up). On each step you get a big photo, a strip to flip through that video's other moments, and **Same step, other videos**. Tap **Job step 3 of 9 ▾** to see every step and how many videos show it, or **Compare** to see one step in every video side by side and **Use** the clearest one. Tap the photo to play the video from that moment. Tap **☆ Rate** under the photo to give that video 1–5 stars, and its screenshots 1–5 stars, and to make it your **♥ favorite**: the Workbench opens on your favorite, and your stars put the better videos first under Same step, other videos (also on the job page, under each video's title, and in **Compare**). Parts, tools and notes sit in the drawer at the bottom. On an iPad: steps on the left, the video in the middle (one tab per video), the other videos on the right.
+**🧰 Workbench:** one list of **Job steps** for the whole job, matched across every video you got steps for (tap **🔗 Sync other videos** in the Workbench; one quick AI pass lines them up, and the result is kept). On each step you get a big photo, a strip to flip through that video's other moments, and **Same step, other videos**. Tap **Job step 3 of 9 ▾** to see every step and how many videos show it, or **Compare** to see one step in every video side by side and **Use** the clearest one. Tap the photo to play the video from that moment. Tap **☆ Rate** under the photo to give that video 1–5 stars, and its screenshots 1–5 stars, and to make it your **♥ favorite**: the Workbench opens on your favorite, and your stars put the better videos first under Same step, other videos (also on the job page, under each video's title, and in **Compare**). Parts, tools and notes sit in the drawer at the bottom. On an iPad: steps on the left, the video in the middle (one tab per video), the other videos on the right.
 
 **⚙️ What the AI is doing:** whenever an AI job runs (finding problems or videos, reading a video, screenshots, prices, matching steps), a meter in the top right shows how many are running. Tap it for the list with each job's status and time. Anything that failed stays there with **↻ Retry**.
 
@@ -98,7 +98,7 @@ You need two free accounts: **[Cloudflare](https://dash.cloudflare.com/sign-up)*
 | --- | --- |
 | Diagnose symptoms | < 1¢ |
 | Find and order videos | < 1¢ |
-| Match steps across videos (Workbench, once per set of videos) | < 1¢ |
+| Match steps across videos (Workbench, only when you tap 🔗 Sync other videos) | < 1¢ |
 | Price a job's parts | < 1¢ |
 | AI watches one video and writes the steps | ~2¢ |
 | Step photos, saved jobs, sync, share links | Free |
