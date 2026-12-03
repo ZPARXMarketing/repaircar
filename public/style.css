@@ -264,6 +264,7 @@ input[type="checkbox"] { width: 24px; height: 24px; min-height: 0; padding: 0; m
 .bn-other { display: flex; flex-direction: column; min-height: var(--target-min); padding: 0; overflow: hidden; text-align: left; border: 2px solid var(--line); border-radius: var(--radius-md); background: var(--surface); font-size: .8125em; }
 .bn-other .shot { border-radius: 0; }
 .bn-other > span { padding: 2px var(--space-1); font-weight: 600; }
+.bn-reshoot { white-space: nowrap; }
 .noshot { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-1); width: 100%; height: 100%; padding: var(--space-2); text-align: center; background: var(--surface); color: var(--ink-2); border: 2px dashed var(--line); border-radius: inherit; }
 .noshot b { color: var(--ink); }
 .shot:has(.noshot) { background: transparent; aspect-ratio: auto; min-height: 120px; }

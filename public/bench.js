@@ -115,7 +115,7 @@ function frameHtml(vid, s, { big = false } = {}) {
 function noShotHtml(vid, s) {
   const st = vStep(vid, s) || {};
   return `<div class="noshot"><b>No photo for this step</b><span>▶ Play from ${fmtTime(st.t)}</span>${
-    typeof canCapture === "function" && canCapture() && !SHARE ? `<button class="chip" data-retake-in-job="${esc(vid)}:${s}">↻ Retake</button>` : ""}</div>`;
+    SHARE ? "" : `<button class="chip" data-reshoot="${esc(vid)}:${s}">↻ Retake</button>`}</div>`;
 }
 // A screenshot that fails to load: drop it from the strip / other videos; the big spot gets the "No photo" card.
 function benchImgErr(img) {
@@ -127,6 +127,9 @@ function benchImgErr(img) {
   else if (sh) sh.remove();
   else img.remove();
 }
+
+// ↻ Retake / ↻ Screenshots: YouTube's frames + the AI's pick, on any device (cloudShots in app.js).
+const reshoot = (vid, only = null, btn = null) => cloudShots(vid, { btn, only });
 
 function benchTools(steps) {
   const seen = new Set();
@@ -216,6 +219,7 @@ function renderBench() {
         <div class="bn-tabs" role="tablist" aria-label="Videos">${ids.map((id) => `<button role="tab" data-use="${id}" aria-selected="${id === vid}">${isFav(id) ? "♥ " : ""}Video ${vNum(id)}${synced && !refsIn(step, id).length ? " —" : ""}</button>`).join("")}</div>
         <div class="bn-photo shot" data-bn="play" role="button" tabindex="0" aria-label="Play the video from here">${frameHtml(vid, f, { big: true })}</div>
         <div class="bn-cap row"><span class="muted grow">${isFav(vid) ? "♥ " : ""}Video ${vNum(vid)} · ${esc(v.channel || v.title || "")} · ${fmtTime(fs.t)}${inStep ? "" : ` · <b>video step ${f + 1}: ${esc(fs.title)}</b>`} · tap to play</span>
+          ${SHARE ? "" : `<button class="bn-reshoot" data-reshoot="${esc(vid)}" aria-label="Take Video ${vNum(vid)}'s screenshots again">↻ Screenshots</button>`}
           ${SHARE ? "" : `<button class="bn-rate" data-bn="rate" aria-label="Rate Video ${vNum(vid)}">${!rateOf(vid).video && !rateOf(vid).shots ? `${isFav(vid) ? "♥ " : ""}☆ Rate` : rateBadge(vid)}</button>`}</div>
         <div class="bn-strip">
           <button data-flip="-1" aria-label="Previous frame" ${f <= 0 ? "disabled" : ""}>‹</button>
@@ -267,12 +271,11 @@ function wireBench(el, steps, ctx = {}) {
   el.querySelectorAll("[data-go-step]").forEach((n) => (n.onclick = () => goStep(+n.dataset.goStep)));
   el.querySelectorAll("[data-next]").forEach((n) => (n.onclick = () => { markDone(i); goStep(i + 1); }));
   el.querySelectorAll("[data-flip]").forEach((n) => (n.onclick = () => flip(+n.dataset.flip)));
-  // "↻ Retake" on a missing photo: open that video in the Job view at this step, where ↻ Retake takes it.
-  el.querySelectorAll("[data-retake-in-job]").forEach((n) => (n.onclick = (e) => {
+  // ↻ Retake (one step) / ↻ Screenshots (the whole video)
+  el.querySelectorAll("[data-reshoot]").forEach((n) => (n.onclick = (e) => {
     e.stopPropagation();
-    const [rv, rs] = n.dataset.retakeInJob.split(":");
-    state.active = rv; save(); go("job");
-    setTimeout(() => document.getElementById(`step-${rs}`)?.scrollIntoView({ block: "center" }), 150);
+    const [rv, rs] = n.dataset.reshoot.split(":");
+    reshoot(rv, rs === undefined || rs === "" ? null : [+rs], n);
   }));
   el.querySelectorAll("[data-frame]").forEach((n) => (n.onclick = () => { benchFrame = +n.dataset.frame; renderBench(); }));
   el.querySelectorAll("[data-use]").forEach((n) => (n.onclick = () => use(n.dataset.use)));
@@ -340,6 +343,7 @@ function wireBench(el, steps, ctx = {}) {
           <button data-m="home">🏠 Home board</button>
           <a class="btnlike" href="${yt}" target="_blank" rel="noopener">▶ Video ${vNum(vid)} on YouTube at ${fmtTime(vStep(vid, f)?.t)} ↗</a>
           ${benchVideos().length > 1 ? `<button data-m="resync">${benchSynced() ? "🔄 Match the videos' steps again" : "🔗 Sync other videos"}</button>` : ""}
+          <button data-m="reshoot">↻ Re-fetch Video ${vNum(vid)}'s screenshots</button>
           <button data-m="undo">↺ Untick every step</button>
           ${!benchSynced() && benchVideos().length > 1 ? benchVideos().filter((id) => id !== vid).map((id) => `<button data-m="vid:${id}">🎬 Show Video ${vNum(id)}'s steps · ${esc(vTitle(id).channel || "")}</button>`).join("") : ""}
         </div>`, (ev) => {
@@ -349,6 +353,7 @@ function wireBench(el, steps, ctx = {}) {
         if (m === "job") go("job");
         else if (m === "home") go("home");
         else if (m === "resync") startSync();
+        else if (m === "reshoot") { closeSheet(); reshoot(vid); }
         else if (m === "undo") { b.done = []; save(); renderBench(); }
         else if (m.startsWith("vid:")) { b.vid = m.slice(4); b.at = Date.now(); benchFrame = null; save(); renderBench(); }
       });
