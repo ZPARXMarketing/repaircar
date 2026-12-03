@@ -652,15 +652,16 @@ Step: ${clip(step.title, 200)} – ${clip(step.detail, 600)}
 The photo should show: ${clip(step.look_at, 600)}
 
 Below are ${frames.length} frames from the repair video, a moment apart. Pick the ONE where that part is easiest to see and find: in frame, in focus, well lit, not hidden by a hand or tool, not a title card, talking head or mid-transition blur.
+Avoid frames with video-player overlays drawn on top of the picture: a play or pause button/icon, a progress bar, a title bar, "More videos" or other buttons. Pick a clean frame whenever one shows the part.
 It must be that exact part, not a similar bolt or connector somewhere else on the engine. If it is not clearly visible in any frame, answer 0 – no photo is better than a misleading one.
-Return ONLY JSON: {"best": frame number (1-${frames.length}) or 0, "box": [ymin, xmin, ymax, xmax] of the part in the chosen frame, each 0-1000, or null, "why": "a few words"}`,
+Return ONLY JSON: {"best": frame number (1-${frames.length}) or 0, "box": [ymin, xmin, ymax, xmax] of the part in the chosen frame, each 0-1000, or null, "ui": true if the chosen frame has a player overlay (play/pause icon etc.), else false, "why": "a few words"}`,
     },
   ];
   frames.forEach((f, i) => content.push({ type: "text", text: `Frame ${i + 1}:` }, { type: "image_url", image_url: { url: f } }));
   const r = await llmOnce(env, [{ role: "user", content }], { model: env.PHOTO_MODEL || env.VIDEO_MODEL, maxTokens: 1500 });
   const best = Number.isInteger(r.best) && r.best >= 1 && r.best <= frames.length ? r.best : 0;
   const box = best && Array.isArray(r.box) && r.box.length === 4 && r.box.every((n) => Number.isFinite(+n)) ? r.box.map((n) => Math.round(+n)) : null;
-  return { best, box, why: clip(r.why, 120) };
+  return { best, box, ui: best ? r.ui === true : false, why: clip(r.why, 120) };
 }
 
 function parseLength(str = "") {

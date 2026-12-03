@@ -333,6 +333,8 @@ body.has-ai > header, body.has-ai .bn-bar { padding-right: 150px; }
 .ai-row button { flex: none; }
 .ai-foot { padding: var(--space-1) var(--space-3); text-align: right; }
 @media (max-width: 600px) { #aiMeter .ai-lbl { display: none; } header h1 { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; } body.has-ai > header, body.has-ai .bn-bar { padding-right: 124px; } }
+/* while screenshots are taken the YouTube frame must never think it's hovered (that shows its ⏸ button) */
+.player-wrap.capturing iframe { pointer-events: none; }
 
 /* ---------- your ratings ★ and favorite ♥ ---------- */
 .rates { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); margin: var(--space-2) 0; }
