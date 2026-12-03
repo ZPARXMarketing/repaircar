@@ -198,7 +198,8 @@ function renderGarage() {
   $("#carChips").innerHTML =
     cars.map((c) => `<button class="chip" data-car="${c.id}" aria-pressed="${c.id === state.carId}">${esc(carLabel(c))}</button>`).join("") +
     (editingCar || !cars.length ? "" : `<button class="chip" data-car-new>+ Add car</button>`) +
-    (sel ? `<button class="quiet" data-car-edit>Edit</button>` : "");
+    (sel ? `<button class="quiet" data-car-edit>Edit</button>` : "") +
+    (view === "cars" && cars.length && !editingCar ? `<div class="muted" style="flex-basis:100%">Tap a car to start a repair on it.</div>` : "");
   $("#carChips").querySelectorAll("[data-car]").forEach((b) => (b.onclick = () => selectCar(b.dataset.car)));
   if ($("[data-car-new]")) $("[data-car-new]").onclick = () => openCarForm("new");
   if ($("[data-car-edit]")) $("[data-car-edit]").onclick = () => openCarForm(state.carId);
@@ -246,6 +247,13 @@ $("#carDelete").onclick = () => {
 };
 
 function selectCar(id) {
+  // On the 🚗 Cars page, tapping a car starts a repair on it (Replace a part / Diagnose).
+  // Before, tapping the car that was already selected did nothing there.
+  if (view === "cars") {
+    if (id !== state.carId) { state.carId = id; state.car = { ...selectedCar() }; }
+    if ((state.cars || []).length > 1) { homeView.car = id; homeView.stage = ""; saveHomeView(); }
+    return newRepair();
+  }
   if (id === state.carId) return;
   ensureInLibrary(); // the current job is kept
   if (state.diagnosis || state.part) clearCurrent();
