@@ -333,3 +333,16 @@ body.has-ai > header, body.has-ai .bn-bar { padding-right: 150px; }
 .ai-row button { flex: none; }
 .ai-foot { padding: var(--space-1) var(--space-3); text-align: right; }
 @media (max-width: 600px) { #aiMeter .ai-lbl { display: none; } header h1 { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; } body.has-ai > header, body.has-ai .bn-bar { padding-right: 124px; } }
+
+/* ---------- your ratings ★ and favorite ♥ ---------- */
+.rates { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); margin: var(--space-2) 0; }
+.rate { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-1); }
+.rate-l { font-size: .875em; font-weight: 600; white-space: nowrap; min-width: 7.5em; }
+.stars { display: inline-flex; }
+button.star { padding: 0; border: 0; background: transparent; color: var(--ink-2); font-size: 1.5em; line-height: 1; }
+button.star.on { color: var(--accent); }
+button.fav.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.rated { color: var(--accent); font-weight: 600; white-space: nowrap; }
+.tab-fav { font-style: normal; color: var(--accent); }
+.bn-cap { gap: var(--space-2); }
+button.bn-rate { flex: none; font-size: 1em; white-space: nowrap; }

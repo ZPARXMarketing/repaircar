@@ -6,7 +6,7 @@ const state = JSON.parse(localStorage.getItem("repairState") || "{}");
 // Photos live in IndexedDB (see photo storage below) and, with sync on, in the cloud.
 const SHARE = new URLSearchParams(location.search).get("share"); // read-only share link mode
 let SYNC = false;
-const PROJECT_FIELDS = ["car", "symptoms", "part", "history", "diagnosis", "problem", "videoSets", "breakdowns", "active", "notes", "parts", "partsSeen", "partsDone", "jobSteps", "bench"];
+const PROJECT_FIELDS = ["car", "symptoms", "part", "history", "diagnosis", "problem", "videoSets", "breakdowns", "active", "notes", "parts", "partsSeen", "partsDone", "jobSteps", "bench", "rate", "fav"];
 
 const save = () => {
   if (SHARE) return;
@@ -458,7 +458,7 @@ function renderVideos() {
           <div>
             <div class="stage"><span class="num">${i + 1}</span>${esc(v.stage)}</div>
             <h3>${esc(v.title)}</h3>
-            <div class="muted">${esc(v.channel)} · ${esc(v.length)} · ${esc(v.views)}</div>
+            <div class="muted">${esc(v.channel)} · ${esc(v.length)} · ${esc(v.views)}${rateBadge(v.id) ? ` · <b class="rated">${rateBadge(v.id)}</b>` : ""}</div>
             <div class="muted why">${esc(v.why)}</div>
             <div class="row" style="margin-top:var(--space-2)">
               ${videoBtn(v, si, i)}
@@ -647,6 +647,60 @@ async function loadPhotos() {
 }
 const shotKey = (vid, i) => `shot:${vid}:${i}`;
 
+/* ---------------- your ratings ★ and favorite ♥ ----------------
+   state.rate = {videoId: {video: 1-5, shots: 1-5}}   (0 or missing = not rated). Saved with the job.
+   state.fav  = the video you prefer using: the Workbench opens on it, and it leads "Same step, other videos".
+   Ratings order the rest (unrated sits between 2 and 3 stars). */
+const rateOf = (vid) => state.rate?.[vid] || {};
+const isFav = (vid) => !!vid && state.fav === vid;
+function rateScore(vid) {
+  const r = rateOf(vid);
+  const xs = [r.video, r.shots].filter(Boolean);
+  return (isFav(vid) ? 10 : 0) + (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 2.5);
+}
+const byRating = (ids) => ids.map((id, k) => [id, k]).sort((a, b) => rateScore(b[0]) - rateScore(a[0]) || a[1] - b[1]).map((x) => x[0]);
+// Short label, e.g. "♥ 🎬★4 📸★3", or "" when nothing is set.
+function rateBadge(vid) {
+  const r = rateOf(vid);
+  return [isFav(vid) ? "♥" : "", r.video ? `🎬★${r.video}` : "", r.shots ? `📸★${r.shots}` : ""].filter(Boolean).join(" ");
+}
+function starsHtml(vid, kind, label) {
+  const n = rateOf(vid)[kind] || 0;
+  return `<div class="rate" role="group" aria-label="${label}: ${n ? `${n} of 5 stars` : "not rated"}"><span class="rate-l">${label}</span><span class="stars">${[1, 2, 3, 4, 5].map((k) =>
+    `<button class="star${k <= n ? " on" : ""}" data-rate="${vid}:${kind}:${k}" aria-label="${k} star${k > 1 ? "s" : ""}" aria-pressed="${k === n}">${k <= n ? "★" : "☆"}</button>`).join("")}</span></div>`;
+}
+function rateHtml(vid) {
+  if (SHARE) return rateBadge(vid) ? `<div class="muted">${rateBadge(vid)}</div>` : "";
+  return `<div class="rates" data-rates="${vid}">${starsHtml(vid, "video", "🎬 Video")}${starsHtml(vid, "shots", "📸 Screenshots")}
+    <button class="fav${isFav(vid) ? " on" : ""}" data-fav="${vid}" aria-pressed="${isFav(vid)}">${isFav(vid) ? "♥ Your favorite" : "♡ Make favorite"}</button></div>`;
+}
+// Wire every rating row under root. Rows redraw in place (the video player keeps playing); then after().
+function wireRate(root, after = () => {}) {
+  root.querySelectorAll("[data-rates]").forEach((row) => {
+    row.onclick = (e) => {
+      const b = e.target.closest("[data-rate],[data-fav]");
+      if (!b) return;
+      e.stopPropagation();
+      if (b.dataset.rate) { const [vid, kind, k] = b.dataset.rate.split(":"); setRate(vid, kind, +k); }
+      else toggleFav(b.dataset.fav);
+      root.querySelectorAll("[data-rates]").forEach((r) => { r.outerHTML = rateHtml(r.dataset.rates); });
+      wireRate(root, after);
+      after();
+    };
+  });
+}
+function setRate(vid, kind, k) {
+  const r = ((state.rate ||= {})[vid] ||= {});
+  r[kind] = r[kind] === k ? 0 : k; // tap the same star again to clear it
+  save();
+}
+function toggleFav(vid) {
+  state.fav = isFav(vid) ? null : vid;
+  if (state.fav) (state.bench ||= { i: 0, done: [] }).vid = vid; // the Workbench switches to it now
+  save();
+  toast(state.fav ? "♥ Favorite – the Workbench opens on this video" : "Favorite cleared");
+}
+
 /* ---------------- breakdown (one tab per video) ---------------- */
 const breakFail = {}; // video id -> why reading its steps failed (button turns into Retry)
 const capFail = {}; // video id -> why its screenshots failed
@@ -701,9 +755,10 @@ function renderBreakdown() {
   sec(el, "breakdown", "Step-by-step", `${ids.length} video${ids.length === 1 ? "" : "s"}`, `
     <div class="tabs">${ids.map((id) => {
       const x = state.breakdowns[id].video;
-      return `<div class="tab ${id === state.active ? "on" : ""}" data-tab="${id}"><img src="https://i.ytimg.com/vi/${id}/default.jpg" alt=""><span>${esc(x.title)}</span><b data-close-tab="${id}" title="Remove">✕</b></div>`;
+      return `<div class="tab ${id === state.active ? "on" : ""}" data-tab="${id}"><img src="https://i.ytimg.com/vi/${id}/default.jpg" alt=""><span>${isFav(id) ? `<i class="tab-fav">♥ </i>` : ""}${esc(x.title)}</span><b data-close-tab="${id}" title="Remove">✕</b></div>`;
     }).join("")}</div>
     <div><h3>${esc(v.title)}</h3><div class="muted">${esc(b.overview)} (${esc(b.source)})</div></div>
+    ${rateHtml(v.id)}
     ${cap && !haveAll ? `
       <div class="banner">
         <div><b>📸 ${nPhotos ? `${missing.length} steps still need a screenshot` : "This video has no screenshots yet"}</b><br><span class="muted">Click, then pick <b>this tab</b> in the popup and hit Share. It jumps through the video and picks the clearest shot of each step (a few minutes). Keep this tab open.</span>${failNote}</div>
@@ -740,6 +795,7 @@ function renderBreakdown() {
     state.active = n.dataset.tab; save(); renderBreakdown();
   }));
   el.querySelectorAll("[data-close-tab]").forEach((n) => (n.onclick = () => removeVideo(n.dataset.closeTab)));
+  wireRate(el, refreshJobRates);
   el.querySelectorAll("[data-seek]").forEach((n) => (n.onclick = () => seek(+n.dataset.seek)));
   el.querySelectorAll(".shot").forEach((n) => (n.onclick = () => openStep(+n.dataset.i)));
   el.querySelectorAll("[data-save]").forEach((n) => (n.onclick = () => saveStep(v.id, +n.dataset.save)));
@@ -756,11 +812,26 @@ function renderBreakdown() {
   });
 }
 
+// Ratings changed (here or in the Workbench): redraw just the stars, tab hearts and video list (the player keeps playing).
+function refreshJobRates() {
+  const el = $("#breakdown");
+  el.querySelectorAll("[data-rates]").forEach((r) => { r.outerHTML = rateHtml(r.dataset.rates); });
+  wireRate(el, refreshJobRates);
+  el.querySelectorAll("[data-tab]").forEach((n) => {
+    const sp = n.querySelector("span");
+    sp.querySelector(".tab-fav")?.remove();
+    if (isFav(n.dataset.tab)) sp.insertAdjacentHTML("afterbegin", `<i class="tab-fav">♥ </i>`);
+  });
+  renderVideos();
+}
+
 async function removeVideo(id) {
   if (!confirm("Remove this video and its step photos? (Saved ⭐ photos stay.)")) return;
   const n = state.breakdowns[id].data.steps?.length || 0;
   for (let i = 0; i < n; i++) await photoDel(shotKey(id, i));
   delete state.breakdowns[id];
+  if (state.rate) delete state.rate[id];
+  if (state.fav === id) state.fav = null;
   if (state.active === id) state.active = null;
   save();
   renderVideos();
@@ -1529,6 +1600,7 @@ function showView(v) {
   view = v;
   document.body.dataset.view = v;
   if (v === "home") renderHome();
+  if (v === "job") refreshJobRates();
   if (v === "bench") { benchFrame = null; renderBench(); }
   if (v === "cars") { $("#intake").open = true; renderGarage(); }
   scrollTo({ top: 0 });
