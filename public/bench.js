@@ -4,6 +4,7 @@
 // video, see the same step in the other videos, compare them side by side and switch ("Use").
 //   state.jobSteps = {sig, steps:[{title, detail, tools, refs:[{vid, s, tip}]}]}   s = that video's step index
 //   state.bench    = {i (current job step), vid (preferred video), done:[job step indexes], at}
+//   state.fav / state.rate (app.js): the favorite video is the default; ratings order the other videos.
 // With one video the job steps are just its steps. With two or more, /api/jobsteps (one cheap text-AI
 // pass) matches them. Re-matched automatically when a video's steps are added or removed.
 // Loaded before app.js; only defines functions.
@@ -76,12 +77,13 @@ function benchSteps() {
   return state.jobSteps?.steps || [];
 }
 
-// The video shown for job step i: the one you picked if it shows this step, else the first that does.
+// The video shown for job step i: the one you picked (or your ♥ favorite) if it shows this step,
+// else your favorite, else the best-rated video that does.
 function shownVid(step) {
   const ids = benchVideos();
-  const pref = state.bench?.vid;
+  const pref = state.bench?.vid || state.fav;
   if (pref && ids.includes(pref) && refsIn(step, pref).length) return pref;
-  return ids.find((id) => refsIn(step, id).length) || (ids.includes(pref) ? pref : ids[0]);
+  return byRating(ids).find((id) => refsIn(step, id).length) || (ids.includes(pref) ? pref : ids[0]);
 }
 
 function frameHtml(vid, s, { big = false } = {}) {
@@ -140,7 +142,7 @@ function renderBench() {
   const got = parts.filter((x) => x.got).length;
   const partsTxt = state.partsDone ? "Parts ✓" : parts.length ? `Parts ${got}/${parts.length}${got === parts.length ? " ✓" : ""}` : "Parts";
   const last = i === steps.length - 1;
-  const others = ids.filter((id) => id !== vid);
+  const others = byRating(ids.filter((id) => id !== vid)); // ♥ favorite first, then by your ratings
   const vcount = (st) => ids.filter((id) => refsIn(st, id).length).length;
 
   const stepList = (mode) => mode === "video"
@@ -154,7 +156,7 @@ function renderBench() {
   const otherCard = (id) => {
     const r = refsIn(step, id)[0];
     return r
-      ? `<button class="bn-other" data-use="${id}" title="Use Video ${vNum(id)} for this step"><div class="shot">${frameHtml(id, r.s)}</div><span>V${vNum(id)} · ${fmtTime(vStep(id, r.s)?.t)}</span></button>`
+      ? `<button class="bn-other" data-use="${id}" title="Use Video ${vNum(id)} for this step"><div class="shot">${frameHtml(id, r.s)}</div><span>V${vNum(id)} · ${fmtTime(vStep(id, r.s)?.t)}${rateBadge(id) ? `<br><span class="rated">${rateBadge(id)}</span>` : ""}</span></button>`
       : `<div class="bn-other none"><span>V${vNum(id)} · not in this video${vTitle(id).stage ? `<br><span class="muted">${esc(vTitle(id).stage)}</span>` : ""}</span></div>`;
   };
 
@@ -173,9 +175,10 @@ function renderBench() {
     <div class="bn-grid">
       <aside class="bn-rail" aria-label="Job steps"><div class="muted">Job steps</div>${stepList("job")}</aside>
       <section class="bn-main">
-        <div class="bn-tabs" role="tablist" aria-label="Videos">${ids.map((id) => `<button role="tab" data-use="${id}" aria-selected="${id === vid}">Video ${vNum(id)}${refsIn(step, id).length ? "" : " —"}</button>`).join("")}</div>
+        <div class="bn-tabs" role="tablist" aria-label="Videos">${ids.map((id) => `<button role="tab" data-use="${id}" aria-selected="${id === vid}">${isFav(id) ? "♥ " : ""}Video ${vNum(id)}${refsIn(step, id).length ? "" : " —"}</button>`).join("")}</div>
         <div class="bn-photo shot" data-bn="play" role="button" tabindex="0" aria-label="Play the video from here">${frameHtml(vid, f, { big: true })}</div>
-        <div class="bn-cap muted">Video ${vNum(vid)} · ${esc(v.channel || v.title || "")} · ${fmtTime(fs.t)}${inStep ? "" : ` · <b>video step ${f + 1}: ${esc(fs.title)}</b>`} · tap to play</div>
+        <div class="bn-cap row"><span class="muted grow">${isFav(vid) ? "♥ " : ""}Video ${vNum(vid)} · ${esc(v.channel || v.title || "")} · ${fmtTime(fs.t)}${inStep ? "" : ` · <b>video step ${f + 1}: ${esc(fs.title)}</b>`} · tap to play</span>
+          ${SHARE ? "" : `<button class="bn-rate" data-bn="rate" aria-label="Rate Video ${vNum(vid)}">${!rateOf(vid).video && !rateOf(vid).shots ? `${isFav(vid) ? "♥ " : ""}☆ Rate` : rateBadge(vid)}</button>`}</div>
         <div class="bn-strip">
           <button data-flip="-1" aria-label="Previous frame" ${f <= 0 ? "disabled" : ""}>‹</button>
           <div class="bn-frames">${state.breakdowns[vid].data.steps.map((s, k) =>
@@ -253,6 +256,7 @@ function wireBench(el, steps, ctx = {}) {
       return viewer({ vid, s, img: photos[shotKey(vid, f)], label: `${i + 1}. ${step.title}` }, { actions: `<button data-star>⭐ Save</button>`, onAction: (ev) => ev.target.dataset.star !== undefined && saveStep(vid, f) });
     }
     if (a === "save") return saveStep(vid, f);
+    if (a === "rate") return openRate(vid);
     if (a === "list") return openSheet(`<div class="sheet-h"><h2 class="grow">Job steps</h2><button data-close aria-label="Close">✕</button></div>
       <div class="sheet-body">${stepList(benchListMode)}</div>
       <div class="seg seg-sm sheet-foot" role="tablist"><button role="tab" data-lmode="job" aria-selected="${benchListMode === "job"}">Job steps</button><button role="tab" data-lmode="video" aria-selected="${benchListMode === "video"}">Video ${vNum(vid)} only</button></div>`,
@@ -309,15 +313,16 @@ function openCompare(steps, i) {
   const step = steps[i];
   const cur = shownVid(step);
   openSheet(`<div class="sheet-h"><h2 class="grow">Step ${i + 1} · ${esc(step.title)}</h2><button data-close aria-label="Close">✕</button></div>
-    <div class="sheet-body cmp">${benchVideos().map((id) => {
+    <div class="sheet-body cmp">${byRating(benchVideos()).map((id) => {
       const r = refsIn(step, id)[0];
       const v = vTitle(id);
       if (!r) return `<div class="cmp-card none muted">Video ${vNum(id)} · ${esc(v.channel || "")} skips this step${v.stage ? ` (${esc(v.stage)})` : ""}</div>`;
       const s = vStep(id, r.s) || {};
       return `<div class="cmp-card${id === cur ? " on" : ""}">
-        <div class="row"><b class="grow">Video ${vNum(id)} · ${esc(v.channel || v.title || "")}</b><span class="muted">${fmtTime(s.t)}</span></div>
+        <div class="row"><b class="grow">${isFav(id) ? "♥ " : ""}Video ${vNum(id)} · ${esc(v.channel || v.title || "")}</b><span class="muted">${fmtTime(s.t)}</span></div>
         <div class="shot" data-play="${id}:${r.s}">${frameHtml(id, r.s, { big: true })}</div>
         <div class="row"><span class="grow">${r.tip ? `“${esc(r.tip)}”` : esc(s.title)}</span>${id === cur ? `<span class="badge fixed">Using</span>` : `<button class="primary" data-use="${id}">Use</button>`}</div>
+        ${rateHtml(id)}
       </div>`;
     }).join("")}</div>`, (e) => {
     const u = e.target.closest("[data-use]")?.dataset.use;
@@ -325,6 +330,17 @@ function openCompare(steps, i) {
     if (u) { state.bench.vid = u; state.bench.at = Date.now(); benchFrame = null; save(); closeSheet(); renderBench(); }
     else if (p) { const [id, k] = p.split(":"); const s = vStep(id, +k); viewer({ vid: id, s, img: photos[shotKey(id, +k)], label: `${i + 1}. ${step.title} — Video ${vNum(id)}` }); }
   });
+  wireRate($("#sheet")); // the Workbench behind redraws (new order) when the sheet closes
+}
+
+// Rate the video on screen: its video and its screenshots, 1-5 stars each, and ♥ favorite.
+function openRate(vid) {
+  const v = vTitle(vid);
+  openSheet(`<div class="sheet-h"><h2 class="grow">Rate Video ${vNum(vid)}</h2><button data-close aria-label="Close">✕</button></div>
+    <div class="sheet-body"><div class="muted">${esc(v.title || "")}${v.channel ? ` · ${esc(v.channel)}` : ""}</div>
+      ${rateHtml(vid)}
+      <p class="muted">Your ♥ favorite is the video the Workbench opens on. Your stars put the better videos first under Same step, other videos. Tap a star again to clear it.</p></div>`, () => {});
+  wireRate($("#sheet"));
 }
 
 function openPartsSheet(focusNotes) {
