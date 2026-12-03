@@ -28,7 +28,7 @@ Then pick one of two paths:
 | Type the part, e.g. "alternator" | Describe what it's doing |
 | Get YouTube videos for that part on **your** car, **in the order to watch them** | Get the **most likely problems** with odds, how to confirm each, and DIY vs. shop cost |
 | Tap **📸 Fetch screenshots**: an AI watches the video and writes every step with tools, parts and torque specs | Tap **🔧 Fix it** on a problem to jump into Replace-a-part with the part filled in |
-| On a computer, tap it again (**📸 Take the screenshots**) to screenshot every step, with the part boxed in orange. Failed steps get a **↻ Retry** | If a problem is hard to check by yourself, **🎥 Show me how to check** finds testing videos |
+| On a computer, tap it again (**📸 Take the screenshots**) to screenshot every step, with the part boxed in orange. **↻ Re-fetch** any time, or **↻ Retake** one step | If a problem is hard to check by yourself, **🎥 Show me how to check** finds testing videos |
 
 **🏠 Home board:** the app opens on **Pick up where you left off** (one tap back into your last job), then every job on a board that matches how a repair really goes: **Figure out → Get parts → Ready to wrench → Fixed**. Jobs move on their own: picking a fix moves it to Get parts, ticking every part **Got it** (or **I have all the parts**) moves it to Ready, finishing the last step moves it to Fixed. On a phone you see one stage at a time (tap the stage pills); on an iPad you see all four columns. With more than one car, tap a car to see just its jobs. **📚 All jobs · search** under the board still searches, filters and sorts everything.
 
