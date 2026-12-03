@@ -27,12 +27,14 @@ Then pick one of two paths:
 | --- | --- |
 | Type the part, e.g. "alternator" | Describe what it's doing |
 | Get YouTube videos for that part on **your** car, **in the order to watch them** | Get the **most likely problems** with odds, how to confirm each, and DIY vs. shop cost |
-| Tap **Steps + photos**: an AI watches the video and writes every step with tools, parts and torque specs | Tap **🔧 Fix it** on a problem to jump into Replace-a-part with the part filled in |
-| On a computer, **Make step photos** screenshots every step, with the part boxed in orange | If a problem is hard to check by yourself, **🎥 Show me how to check** finds testing videos |
+| Tap **📸 Fetch screenshots**: an AI watches the video and writes every step with tools, parts and torque specs | Tap **🔧 Fix it** on a problem to jump into Replace-a-part with the part filled in |
+| On a computer, tap it again (**📸 Take the screenshots**) to screenshot every step, with the part boxed in orange. Failed steps get a **↻ Retry** | If a problem is hard to check by yourself, **🎥 Show me how to check** finds testing videos |
 
 **🏠 Home board:** the app opens on **Pick up where you left off** (one tap back into your last job), then every job on a board that matches how a repair really goes: **Figure out → Get parts → Ready to wrench → Fixed**. Jobs move on their own: picking a fix moves it to Get parts, ticking every part **Got it** (or **I have all the parts**) moves it to Ready, finishing the last step moves it to Fixed. On a phone you see one stage at a time (tap the stage pills); on an iPad you see all four columns. With more than one car, tap a car to see just its jobs. **📚 All jobs · search** under the board still searches, filters and sorts everything.
 
 **🧰 Workbench:** one list of **Job steps** for the whole job, matched across every video you got steps for (one extra quick AI pass lines them up). On each step you get a big photo, a strip to flip through that video's other moments, and **Same step, other videos**. Tap **Job step 3 of 9 ▾** to see every step and how many videos show it, or **Compare** to see one step in every video side by side and **Use** the clearest one. Tap the photo to play the video from that moment. Parts, tools and notes sit in the drawer at the bottom. On an iPad: steps on the left, the video in the middle (one tab per video), the other videos on the right.
+
+**⚙️ What the AI is doing:** whenever an AI job runs (finding problems or videos, reading a video, screenshots, prices, matching steps), a meter in the top right shows how many are running. Tap it for the list with each job's status and time. Anything that failed stays there with **↻ Retry**.
 
 **🔩 Parts & prices:** each job lists the parts it needs (from the part you typed and the videos). Tap **💲 Price them** for a rough price range per part, then tap a store (RockAuto, AutoZone, O'Reilly, Advance, Amazon, eBay, or 🔎 Compare) to see today's real price for your car. Type what you paid and it totals it on the job.
 
@@ -111,7 +113,7 @@ You need two free accounts: **[Cloudflare](https://dash.cloudflare.com/sign-up)*
 | "OPENROUTER_API_KEY is not set" | Step 3: add the key as a **Secret**, then redeploy |
 | Your key/password disappeared after an update | You added it as **Text**. Add it again as **Secret**. |
 | Saved jobs says **"This device only"** | `APP_PASSWORD` is missing, **or** the worker has no **KV binding** named `STORE`. Check under **Settings → Bindings**, then add a KV namespace named `STORE`. |
-| No **"Make step photos"** button | You're on a phone. Screenshots need a computer browser (Chrome or Edge works best). On a phone, tap any step to play that moment. |
+| No **"Take the screenshots"** button | You're on a phone. Screenshots need a computer browser (Chrome or Edge works best). On a phone, tap any step to play that moment. |
 | Black or blank step photos | Click **📸 Redo photos** and keep the tab open and on screen while it runs |
 | "No videos found" | Try again. If it keeps happening, add a `YOUTUBE_API_KEY`. |
 

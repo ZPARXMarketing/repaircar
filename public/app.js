@@ -164,16 +164,23 @@ async function api(path, body, { timeout = 120000 } = {}) {
 }
 
 // Spinner on a button while fn runs. With timer, shows elapsed seconds so a slow call doesn't look stuck.
-async function busy(btn, label, fn, { timer = false } = {}) {
+// With task, it's an AI job: it shows in the activity meter (top right), and if it fails it stays
+// there with a Retry (retry() if given, else the same call again). fn gets the meter task.
+// Resolves to fn's result, or undefined if it failed (the error is shown, not thrown).
+async function busy(btn, label, fn, opts = {}) {
+  const { timer = false, task, retry } = opts;
+  btn ||= document.createElement("button"); // retried from the meter after the button was redrawn
   const old = btn.innerHTML;
   btn.disabled = true;
+  btn.classList.add("is-busy");
   const t0 = Date.now();
   const paint = () => (btn.innerHTML = `<span class="spinner"></span>${label}${timer ? ` ${Math.round((Date.now() - t0) / 1000)}s` : ""}`);
   paint();
   const tick = timer && setInterval(paint, 1000);
-  try { return await fn(); }
-  catch (e) { toast("Error: " + e.message, 7000); }
-  finally { clearInterval(tick); btn.disabled = false; btn.innerHTML = old; }
+  const again = retry || (() => busy(btn.isConnected ? btn : null, label, fn, opts));
+  try { return await (task ? track(task, fn, { retry: again }) : fn()); }
+  catch (e) { toast(`Error: ${e.message}${task ? " · tap ⚠ top right to retry" : ""}`, 7000); }
+  finally { clearInterval(tick); btn.disabled = false; btn.classList.remove("is-busy"); btn.innerHTML = old; }
 }
 
 /* ---------------- intake ---------------- */
@@ -303,7 +310,7 @@ $("#diagnoseBtn").onclick = (e) => {
     $("#intake").open = false;
     renderAll();
     $("#diagnosis").scrollIntoView({ behavior: "smooth" });
-  });
+  }, { task: "🩺 Finding likely problems" });
 };
 
 // ＋ New: the current job is already saved on the board, so just start fresh on the job page.
@@ -372,12 +379,14 @@ function renderDiagnosis() {
   $("#refineBtn").onclick = (e) => {
     const info = $("#refineInput").value.trim();
     if (!info) return;
+    const prev = JSON.stringify(state.diagnosis);
     busy(e.currentTarget, "Re-ranking…", async () => {
-      state.history.push({ role: "assistant", content: JSON.stringify(state.diagnosis) }, { role: "user", content: info });
-      state.diagnosis = await api("/api/diagnose", { car: state.car, symptoms: state.symptoms, history: state.history });
+      const history = [...state.history, { role: "assistant", content: prev }, { role: "user", content: info }];
+      state.diagnosis = await api("/api/diagnose", { car: state.car, symptoms: state.symptoms, history });
+      state.history = history;
       save();
       renderDiagnosis();
-    });
+    }, { task: "🩺 Re-ranking problems" });
   };
 }
 
@@ -394,7 +403,7 @@ function askBox(container, problem, context = "") {
       const { answer } = await api("/api/ask", { car: state.car, problem, question: q, context });
       container.querySelector(".answers").insertAdjacentHTML("afterbegin", `<div class="answer"><b>Q: ${esc(q)}</b><br>${md(answer)}</div>`);
       input.value = "";
-    });
+    }, { task: `💬 Answering: ${q.slice(0, 60)}` });
   };
   btn.onclick = go;
   input.onkeydown = (e) => e.key === "Enter" && go();
@@ -416,7 +425,23 @@ async function getVideos(problem, btn, mode = "fix") {
     if (data.note) toast(data.note, 6000);
     renderAll();
     $("#videos").scrollIntoView({ behavior: "smooth" });
-  }, { timer: true });
+  }, { timer: true, task: `🎥 Finding videos: ${problem.name}` });
+}
+
+// The button on each video. One tap: the AI reads the video's steps. On a computer a second tap
+// takes the screenshots (the browser needs a fresh tap to share the tab). Says what's next, and
+// "Retry" when the last try failed.
+function videoBtn(v, si, i) {
+  const b = state.breakdowns?.[v.id];
+  const at = `data-break="${si}:${i}"`;
+  if (!b) return breakFail[v.id]
+    ? `<button class="primary" ${at} title="${esc(breakFail[v.id])}">↻ Retry: fetch screenshots</button>`
+    : `<button class="primary" ${at}>📸 Fetch screenshots</button>`;
+  const steps = b.data.steps || [];
+  const got = steps.filter((_, k) => photos[shotKey(v.id, k)]).length;
+  if (canCapture() && steps.length && got < steps.length && !steps.every((s, k) => photos[shotKey(v.id, k)] || s.miss))
+    return `<button class="primary" ${at} data-shots>${capFail[v.id] ? "↻ Retry screenshots" : got ? `📸 Fetch ${steps.length - got} more screenshots` : "📸 Take the screenshots"}</button><button ${at}>📋 Steps</button>`;
+  return `<button ${at}>📋 Open steps ✔${got ? ` · ${got} 📸` : ""}</button>`;
 }
 
 function renderVideos() {
@@ -436,7 +461,7 @@ function renderVideos() {
             <div class="muted">${esc(v.channel)} · ${esc(v.length)} · ${esc(v.views)}</div>
             <div class="muted why">${esc(v.why)}</div>
             <div class="row" style="margin-top:var(--space-2)">
-              <button class="${state.breakdowns?.[v.id] ? "" : "primary"}" data-break="${si}:${i}">${state.breakdowns?.[v.id] ? "📋 Open steps ✔" : "📋 Steps + photos"}</button>
+              ${videoBtn(v, si, i)}
               <a href="https://www.youtube.com/watch?v=${v.id}" target="_blank" rel="noopener">YouTube ↗</a>
             </div>
           </div>
@@ -444,8 +469,10 @@ function renderVideos() {
       <div><button class="quiet" data-delset="${si}">Remove this list</button></div>`, si === 0)).join(""));
   el.querySelectorAll("[data-break]").forEach((b) => (b.onclick = () => {
     const [si, i] = b.dataset.break.split(":").map(Number);
+    const v = sets[si].videos[i];
+    if (b.dataset.shots !== undefined) return captureVideo(v.id); // steps are ready: take the screenshots
     state.problem = (state.diagnosis?.problems || []).find((p) => p.name === sets[si].problem) || { name: sets[si].problem };
-    getBreakdown(sets[si].videos[i], b);
+    getBreakdown(v, b);
   }));
   el.querySelectorAll("[data-delset]").forEach((b) => (b.onclick = () => {
     if (!confirm("Remove this video list? (Videos you opened steps for stay.)")) return;
@@ -519,7 +546,7 @@ async function priceParts(add, btn) {
     save();
     renderParts();
     if (!parts.length) toast("Already on the list");
-  });
+  }, { task: "💲 Pricing parts" });
 }
 
 function renderParts() {
@@ -621,6 +648,10 @@ async function loadPhotos() {
 const shotKey = (vid, i) => `shot:${vid}:${i}`;
 
 /* ---------------- breakdown (one tab per video) ---------------- */
+const breakFail = {}; // video id -> why reading its steps failed (button turns into Retry)
+const capFail = {}; // video id -> why its screenshots failed
+let capturing = false; // screenshots running (the player is full screen)
+const canCapture = () => !!navigator.mediaDevices?.getDisplayMedia && !/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
 const active = () => state.breakdowns?.[state.active];
 
 async function getBreakdown(video, btn) {
@@ -628,9 +659,17 @@ async function getBreakdown(video, btn) {
     state.active = video.id; save(); renderBreakdown();
     return $("#breakdown").scrollIntoView({ behavior: "smooth" });
   }
-  await busy(btn, "Watching the video…", async () => {
-    const data = await api("/api/breakdown", { videoId: video.id, car: state.car, problem: state.problem, length: video.length }, { timeout: 240000 });
-    state.breakdowns[video.id] = { video, data, problem: state.problem?.name };
+  const problem = state.problem;
+  await busy(btn, "AI is reading the video…", async () => {
+    let data;
+    try {
+      data = await api("/api/breakdown", { videoId: video.id, car: state.car, problem, length: video.length }, { timeout: 240000 });
+    } catch (e) {
+      breakFail[video.id] = e.message;
+      throw e;
+    } finally { setTimeout(renderVideos); } // the button says "Retry" or what's next
+    delete breakFail[video.id];
+    state.breakdowns[video.id] = { video, data, problem: problem?.name };
     state.active = video.id;
     save();
     secOpen.breakdown = true;
@@ -638,23 +677,26 @@ async function getBreakdown(video, btn) {
     renderParts();
     renderBreakdown();
     ($(".banner") || $("#breakdown")).scrollIntoView({ behavior: "smooth", block: "center" });
-    if ($(".banner")) toast("Steps ready ✔ – now click “Make step photos” to get the screenshots", 6000);
+    if ($(".banner")) toast("Steps ready ✔ – now tap “📸 Take the screenshots”", 6000);
     if (/failed|estimates/i.test(data.source || "")) toast("The AI couldn't watch this video, so steps and times are estimates from its description.", 8000);
-  }, { timer: true });
+  }, { timer: true, task: `🤖 Reading steps: ${video.title}`, retry: () => { state.problem = problem; getBreakdown(video, null); } });
 }
 
 let player, playerReady = false, playerVid = null;
 function renderBreakdown() {
+  if (capturing) return; // the player is busy full screen; it redraws when the screenshots finish
   const el = $("#breakdown");
   const ids = Object.keys(state.breakdowns || {});
   if (!ids.length) return el.classList.add("hidden");
   if (!active()) state.active = ids[ids.length - 1];
   const { video: v, data: b } = active();
-  const canCapture = !!navigator.mediaDevices?.getDisplayMedia && !/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
+  const cap = canCapture();
   const haveAll = (b.steps || []).every((s, i) => photos[shotKey(v.id, i)] || s.miss);
   const list = (title, arr) => (arr?.length ? `<div><b>${title}</b><ul>${arr.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>` : "");
   const extras = (b.tools?.length || 0) + (b.parts?.length || 0) + (b.specs?.length || 0);
   const nPhotos = (b.steps || []).filter((_, i) => photos[shotKey(v.id, i)]).length;
+  const missing = (b.steps || []).map((_, i) => i).filter((i) => !photos[shotKey(v.id, i)]);
+  const failNote = capFail[v.id] ? `<br><span class="gotcha">⚠️ Last try failed: ${esc(capFail[v.id])}</span>` : "";
 
   sec(el, "breakdown", "Step-by-step", `${ids.length} video${ids.length === 1 ? "" : "s"}`, `
     <div class="tabs">${ids.map((id) => {
@@ -662,16 +704,16 @@ function renderBreakdown() {
       return `<div class="tab ${id === state.active ? "on" : ""}" data-tab="${id}"><img src="https://i.ytimg.com/vi/${id}/default.jpg" alt=""><span>${esc(x.title)}</span><b data-close-tab="${id}" title="Remove">✕</b></div>`;
     }).join("")}</div>
     <div><h3>${esc(v.title)}</h3><div class="muted">${esc(b.overview)} (${esc(b.source)})</div></div>
-    ${canCapture && !haveAll ? `
+    ${cap && !haveAll ? `
       <div class="banner">
-        <div><b>📸 This video has no step photos yet</b><br><span class="muted">Click, then pick <b>this tab</b> in the popup and hit Share. It jumps through the video and picks the clearest shot of each step (a few minutes). Keep this tab open.</span></div>
-        <button class="primary" id="captureAll">Make step photos</button>
+        <div><b>📸 ${nPhotos ? `${missing.length} steps still need a screenshot` : "This video has no screenshots yet"}</b><br><span class="muted">Click, then pick <b>this tab</b> in the popup and hit Share. It jumps through the video and picks the clearest shot of each step (a few minutes). Keep this tab open.</span>${failNote}</div>
+        <button class="primary" id="captureAll" ${nPhotos ? "data-missing" : ""}>${capFail[v.id] ? "↻ Retry screenshots" : nPhotos ? `📸 Fetch ${missing.length} more` : "📸 Fetch screenshots"}</button>
       </div>` : ""}
-    ${!canCapture ? `<p class="muted">On a phone: tap any step picture to play that exact moment. For real screenshots, open this on a computer once.</p>` : ""}
+    ${!cap ? `<p class="muted">On a phone: tap any step picture to play that exact moment. For real screenshots, open this on a computer once.</p>` : ""}
     <div class="player-wrap"><div class="player"><div id="yt"></div></div>
       <div class="muted" style="text-align:right;margin-top:var(--space-1)">Video not loading? <a href="https://www.youtube.com/watch?v=${v.id}" target="_blank" rel="noopener">Open on YouTube ↗</a></div></div>
     <div class="row">
-      ${canCapture ? `<button id="snapNow">📸 Snap frame</button>${haveAll ? `<button id="captureAll">📸 Redo photos</button>` : ""}` : ""}
+      ${cap ? `<button id="snapNow">📸 Snap frame</button>${haveAll ? `${missing.length ? `<button id="captureMissing">↻ Retry ${missing.length} steps with no photo</button>` : ""}<button id="captureAll">📸 Redo all screenshots</button>` : ""}` : ""}
       <button id="askVideo">Ask about this video</button>
     </div>
     <div id="askVideoBox"></div>
@@ -703,7 +745,8 @@ function renderBreakdown() {
   el.querySelectorAll("[data-save]").forEach((n) => (n.onclick = () => saveStep(v.id, +n.dataset.save)));
   el.querySelectorAll("[data-dl]").forEach((n) => (n.onclick = () => download(photos[shotKey(v.id, +n.dataset.dl)], `${v.title} - step ${+n.dataset.dl + 1}`)));
   $("#askVideo").onclick = () => askBox($("#askVideoBox"), active().problem, `Watching video "${v.title}". Steps: ${(b.steps || []).map((s) => s.title).join("; ")}`);
-  if ($("#captureAll")) $("#captureAll").onclick = (e) => captureAll(e.currentTarget);
+  if ($("#captureAll")) $("#captureAll").onclick = (e) => captureVideo(v.id, { btn: e.currentTarget, only: e.currentTarget.dataset.missing !== undefined ? missing : null });
+  if ($("#captureMissing")) $("#captureMissing").onclick = (e) => captureVideo(v.id, { btn: e.currentTarget, only: missing });
   if ($("#snapNow")) $("#snapNow").onclick = snapNow;
   makePlayer(v.id);
   // photos made on another device: download them, then just swap the pictures in (keeps the player running)
@@ -1333,14 +1376,25 @@ async function pickFrame(step, top) {
   } catch { return null; }
 }
 
-async function captureAll(btn) {
-  if (!playerReady) return toast("Player still loading…");
-  const { video: v, data: b } = active();
-  openSec("breakdown");
-  await busy(btn, "Capturing…", async () => {
+// Take the screenshots for one video (only = just those step numbers, e.g. a retry of the ones
+// that failed). One video at a time: it needs this tab's player full screen.
+async function captureVideo(vid, { btn = null, only = null } = {}) {
+  if (capturing) return toast("Already taking screenshots for another video. One at a time: it uses this tab's player. See the list top right.", 7000);
+  const entry = state.breakdowns?.[vid];
+  if (!entry) return toast("Open that video's steps first");
+  const { video: v, data: b } = entry;
+  const steps = b.steps || [];
+  const todo = (only?.length ? only : steps.map((_, i) => i)).filter((i) => steps[i]);
+  let retryOnly = only;
+  capturing = true;
+  await busy(btn, "Taking screenshots…", async (task) => {
    try {
-    await ensureCapture();
-    const steps = b.steps || [];
+    task.set("Pick this tab in the share popup, then Share");
+    await ensureCapture(); // first, while the tap still counts (the browser asks for one)
+    if (view !== "job") go("job");
+    if (state.active !== vid) { state.active = vid; save(); }
+    renderBreakdown();
+    openSec("breakdown");
     // fill the screen with the video: bigger player = YouTube sends HD = sharper photos
     const wrap = $(".player-wrap");
     wrap.classList.add("capturing");
@@ -1348,7 +1402,7 @@ async function captureAll(btn) {
     label.className = "cap-label";
     label.textContent = "📸 Getting the video ready… keep your mouse still";
     wrap.appendChild(label);
-    const say = (msg) => (btn.innerHTML = label.textContent = msg + " · keep your mouse still");
+    const say = (msg) => (label.textContent = msg + " · keep your mouse still");
     // Cover the whole screen BEFORE the player loads, so YouTube never sees the mouse
     // (a hovered player shows its ⏸ button). Mouse moves are tracked so we can wait them out.
     const shield = document.createElement("div");
@@ -1357,16 +1411,18 @@ async function captureAll(btn) {
     shield.addEventListener("pointermove", () => (lastMouseMove = Date.now()));
     document.body.appendChild(shield);
     // swap in a bare player (no controls, title or icons) just for the photos
+    task.set("Loading the video");
     await makePlayer(v.id, { force: true, clean: true });
     player.mute();
-    player.seekTo(Math.max(0, (steps[0]?.t || 0) - 1.5), true);
+    player.seekTo(Math.max(0, (steps[todo[0]]?.t || 0) - 1.5), true);
     player.playVideo();
     await waitPlaying(10000);
 
     // Look at every step; its AI check runs in the background while we move on to the next.
     const jobs = [];
-    for (let i = 0; i < steps.length; i++) {
-      say(`📸 Taking step photos… ${i + 1}/${steps.length}`);
+    for (const [n, i] of todo.entries()) {
+      say(`📸 Taking step photos… ${n + 1}/${todo.length}`);
+      task.set(`Grabbing frames · step ${n + 1} of ${todo.length}`);
       const shots = await burst(steps[i].t, LOOK, label);
       if (!shots.length) continue;
       const top = bestShots(shots, steps[i].t);
@@ -1374,19 +1430,21 @@ async function captureAll(btn) {
     }
 
     // Keep the frame the AI chose for each step.
-    let made = 0, unclear = 0, failed = 0, unchecked = 0;
-    for (let i = 0; i < steps.length; i++) {
+    let made = 0, unclear = 0, unchecked = 0;
+    const failed = [];
+    for (const [n, i] of todo.entries()) {
       const s = steps[i], key = shotKey(v.id, i);
       delete s.miss;
       let img = null;
       if (jobs[i]) {
-        say(`🔎 Checking each photo shows the right part… ${i + 1}/${steps.length}`);
+        say(`🔎 Checking each photo shows the right part… ${n + 1}/${todo.length}`);
+        task.set(`AI checking photos · ${n + 1} of ${todo.length}`);
         const { top } = jobs[i];
         const r = await jobs[i].pick;
         if (!r) { img = [...top].sort((a, b) => b.score - a.score)[0].full; unchecked++; } // check unavailable: sharpest frame, original box
         else if (r.best) { img = top[r.best - 1].full; s.box = r.box; }
         else { s.miss = true; unclear++; }
-      } else failed++;
+      } else failed.push(i);
       if (img) { await photoPut(key, img); made++; }
       else if (photos[key]) await photoDel(key); // drop a bad old photo
     }
@@ -1395,20 +1453,29 @@ async function captureAll(btn) {
     shield.remove();
     label.remove();
     wrap.classList.remove("capturing");
-    capStream.getTracks().forEach((t) => t.stop());
     await makePlayer(v.id, { force: true }); // back to the normal player
-    renderBreakdown();
+    if (failed.length === todo.length) throw new Error("the video wouldn't play for any step (or the share stopped)");
+    delete capFail[vid];
     const notes = [
       unclear && `${unclear} step(s) had no clear view of the part, so they keep a ▶ button instead of a wrong photo`,
-      failed && `${failed} step(s) skipped (bad timestamp or video wouldn't play)`,
       unchecked && `${unchecked} couldn't be double-checked`,
     ].filter(Boolean);
-    toast(`${made} step photos saved ✔${notes.length ? " – " + notes.join("; ") : " – tap any photo to see it big"}`, notes.length ? 9000 : 6000);
+    if (failed.length) { // some steps got nothing: keep this in the meter with a Retry for just those
+      retryOnly = failed;
+      throw new Error(`${made} saved, but ${failed.length} step(s) couldn't be captured${notes.length ? "; " + notes.join("; ") : ""}`);
+    }
+    toast(`${made} screenshots saved ✔${notes.length ? " – " + notes.join("; ") + ". Use ↻ Retry to try those again." : " – tap any photo to see it big"}`, notes.length ? 9000 : 6000);
+   } catch (e) {
+    capFail[vid] = e.message;
+    throw e;
    } finally {
+    capturing = false;
+    if (capStream?.active) capStream.getTracks().forEach((t) => t.stop());
     document.querySelector(".player-wrap.capturing")?.classList.remove("capturing");
     document.querySelectorAll(".cap-label, .shield").forEach((n) => n.remove());
+    if (state.breakdowns?.[vid]) { renderBreakdown(); renderVideos(); }
    }
-  });
+  }, { task: `📸 Screenshots: ${v.title}${only?.length ? ` (${todo.length} steps)` : ""}`, retry: () => captureVideo(vid, { only: retryOnly }) });
 }
 
 async function waitPlaying(timeout = 6000) {

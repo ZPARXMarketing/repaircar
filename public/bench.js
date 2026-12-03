@@ -46,11 +46,11 @@ function ensureJobSteps() {
   if (!benchSyncing) {
     benchErr = "";
     const t0 = Date.now();
-    benchSyncing = api("/api/jobsteps", {
+    benchSyncing = track("🔗 Matching steps across your videos", () => api("/api/jobsteps", {
       car: state.car,
       job: projectTitle(),
       videos: ids.map((id) => ({ id, title: vTitle(id).title, channel: vTitle(id).channel, steps: state.breakdowns[id].data.steps.map((s) => ({ t: s.t, title: s.title, detail: s.detail })) })),
-    }, { timeout: 120000 })
+    }, { timeout: 120000 }), { retry: () => { benchErr = ""; if (state.jobSteps) state.jobSteps.sig = ""; renderBench(); } })
       .then((r) => setJobSteps({ sig, steps: r.steps }))
       .catch((e) => { benchErr = e.message; benchErrSig = sig; })
       .finally(() => { benchSyncing = null; if (view === "bench") renderBench(); });
@@ -108,7 +108,7 @@ function renderBench() {
 
   if (!ids.length) {
     el.innerHTML = `${bar(`<h2 class="grow">${title}</h2>`)}
-      <div class="bn-empty card"><h2>No video steps yet</h2><p class="muted">Open the job, pick a repair video and tap <b>📋 Steps + photos</b>. The Workbench builds its job steps from every video you do that for.</p>
+      <div class="bn-empty card"><h2>No video steps yet</h2><p class="muted">Open the job, pick a repair video and tap <b>📸 Fetch screenshots</b>. The Workbench builds its job steps from every video you do that for.</p>
       <button class="primary" data-bn="back">Open the job</button></div>`;
     return wireBench(el, []);
   }
