@@ -315,6 +315,7 @@ function wireBench(el, steps, ctx = {}) {
           <a class="btnlike" href="${yt}" target="_blank" rel="noopener">▶ Video ${vNum(vid)} on YouTube at ${fmtTime(vStep(vid, f)?.t)} ↗</a>
           ${benchVideos().length > 1 ? `<button data-m="resync">${benchSynced() ? "🔄 Match the videos' steps again" : "🔗 Sync other videos"}</button>` : ""}
           <button data-m="undo">↺ Untick every step</button>
+          ${!benchSynced() && benchVideos().length > 1 ? benchVideos().filter((id) => id !== vid).map((id) => `<button data-m="vid:${id}">🎬 Show Video ${vNum(id)}'s steps · ${esc(vTitle(id).channel || "")}</button>`).join("") : ""}
         </div>`, (ev) => {
         const m = ev.target.closest("[data-m]")?.dataset.m;
         if (!m) return;
@@ -323,6 +324,7 @@ function wireBench(el, steps, ctx = {}) {
         else if (m === "home") go("home");
         else if (m === "resync") startSync();
         else if (m === "undo") { b.done = []; save(); renderBench(); }
+        else if (m.startsWith("vid:")) { b.vid = m.slice(4); b.at = Date.now(); benchFrame = null; save(); renderBench(); }
       });
     }
   }));
