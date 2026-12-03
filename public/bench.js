@@ -1,0 +1,372 @@
+// Car Repair Helper - Workbench with synced video steps
+// One shared list of "Job steps" for the job. Each job step points at the matching step (and so the
+// timestamp) in every video that shows it. On a step you can flip through the frames of the current
+// video, see the same step in the other videos, compare them side by side and switch ("Use").
+//   state.jobSteps = {sig, steps:[{title, detail, tools, refs:[{vid, s, tip}]}]}   s = that video's step index
+//   state.bench    = {i (current job step), vid (preferred video), done:[job step indexes], at}
+// With one video the job steps are just its steps. With two or more, /api/jobsteps (one cheap text-AI
+// pass) matches them. Re-matched automatically when a video's steps are added or removed.
+// Loaded before app.js; only defines functions.
+
+let benchFrame = null; // video step index being looked at (flipping frames); null = the step's own frame
+let benchSyncing = null; // promise while /api/jobsteps runs
+let benchErr = ""; // last sync error (steps fall back to one video)
+let benchErrSig = ""; // which set of videos that error was for
+let benchListMode = "job"; // step list sheet: "job" steps or the current "video" only
+
+// Videos that have steps, in watch order. "How to check" videos are left out unless that's all there is.
+function benchVideos() {
+  const bds = state.breakdowns || {};
+  const order = (state.videoSets || []).flatMap((x) => x.videos.map((v) => v.id));
+  let ids = Object.keys(bds).filter((id) => bds[id]?.data?.steps?.length);
+  const fix = ids.filter((id) => !/^how to check/i.test(bds[id].problem || ""));
+  if (fix.length) ids = fix;
+  const rank = (id) => (order.includes(id) ? order.indexOf(id) : 999);
+  return ids.sort((a, b) => rank(a) - rank(b));
+}
+const benchSig = (ids) => ids.map((id) => `${id}:${state.breakdowns[id].data.steps.length}`).join(",");
+const vStep = (vid, s) => state.breakdowns[vid]?.data?.steps?.[s];
+const vTitle = (vid) => state.breakdowns[vid]?.video || {};
+const vNum = (vid) => benchVideos().indexOf(vid) + 1;
+const refsIn = (step, vid) => (step?.refs || []).filter((r) => r.vid === vid).sort((a, b) => a.s - b.s);
+
+function singleVideoSteps(vid, sig) {
+  return { sig, steps: state.breakdowns[vid].data.steps.map((s, i) => ({ title: s.title, detail: s.detail, tools: [], refs: [{ vid, s: i, tip: "" }] })) };
+}
+
+// Make sure state.jobSteps matches the job's videos. Returns true when it's ready to show.
+function ensureJobSteps() {
+  const ids = benchVideos();
+  if (!ids.length) return false;
+  const sig = benchSig(ids);
+  if (state.jobSteps?.sig === sig) return true;
+  if (ids.length === 1) { setJobSteps(singleVideoSteps(ids[0], sig)); return true; }
+  if (benchErr && benchErrSig === sig) return false; // failed for these videos: wait for "Try again"
+  if (!benchSyncing) {
+    benchErr = "";
+    const t0 = Date.now();
+    benchSyncing = api("/api/jobsteps", {
+      car: state.car,
+      job: projectTitle(),
+      videos: ids.map((id) => ({ id, title: vTitle(id).title, channel: vTitle(id).channel, steps: state.breakdowns[id].data.steps.map((s) => ({ t: s.t, title: s.title, detail: s.detail })) })),
+    }, { timeout: 120000 })
+      .then((r) => setJobSteps({ sig, steps: r.steps }))
+      .catch((e) => { benchErr = e.message; benchErrSig = sig; })
+      .finally(() => { benchSyncing = null; if (view === "bench") renderBench(); });
+    benchSyncing.t0 = t0;
+  }
+  return false;
+}
+
+function setJobSteps(js) {
+  const had = !!state.jobSteps?.steps?.length;
+  state.jobSteps = js;
+  state.bench ||= { i: 0, done: [] };
+  if (had) state.bench.done = []; // the list changed shape; old ticks would point at the wrong steps
+  state.bench.i = Math.min(state.bench.i || 0, js.steps.length - 1);
+  benchFrame = null;
+  save();
+}
+
+// The list the Workbench shows: synced steps, or (sync failed) the first video's own steps.
+function benchSteps() {
+  if (state.jobSteps?.steps?.length && state.jobSteps.sig === benchSig(benchVideos())) return state.jobSteps.steps;
+  if (benchErr && benchErrSig === benchSig(benchVideos())) { const id = benchVideos()[0]; return id ? singleVideoSteps(id, "").steps : []; }
+  return state.jobSteps?.steps || [];
+}
+
+// The video shown for job step i: the one you picked if it shows this step, else the first that does.
+function shownVid(step) {
+  const ids = benchVideos();
+  const pref = state.bench?.vid;
+  if (pref && ids.includes(pref) && refsIn(step, pref).length) return pref;
+  return ids.find((id) => refsIn(step, id).length) || (ids.includes(pref) ? pref : ids[0]);
+}
+
+function frameHtml(vid, s, { big = false } = {}) {
+  const st = vStep(vid, s) || {};
+  const img = photos[shotKey(vid, s)];
+  if (img) return `<img src="${img}" alt="" />${big ? boxHtml(st.box) : ""}`;
+  return `<img src="https://i.ytimg.com/vi/${vid}/${big ? "hqdefault" : "mqdefault"}.jpg" alt="" class="dim" /><span class="play">▶ ${fmtTime(st.t)}</span>`;
+}
+
+function benchTools(steps) {
+  const seen = new Set();
+  return [...steps.flatMap((x) => x.tools || []), ...benchVideos().flatMap((id) => state.breakdowns[id].data.tools || [])]
+    .filter((t) => { const k = t.toLowerCase().trim(); if (!k || seen.has(k)) return false; seen.add(k); return true; });
+}
+
+function renderBench() {
+  const el = $("#bench");
+  if (!el) return;
+  const item = state.library?.find((p) => p.id === state.currentId);
+  const ids = benchVideos();
+  const title = esc(projectTitle());
+  const carTxt = esc(carName(state.car) || carLabel(state.car));
+  const bar = (mid) => `<div class="bn-bar"><button class="ghost" data-bn="back" aria-label="Back to the job">‹<span class="lbl"> Job</span></button>${mid}</div>`;
+
+  if (!ids.length) {
+    el.innerHTML = `${bar(`<h2 class="grow">${title}</h2>`)}
+      <div class="bn-empty card"><h2>No video steps yet</h2><p class="muted">Open the job, pick a repair video and tap <b>📋 Steps + photos</b>. The Workbench builds its job steps from every video you do that for.</p>
+      <button class="primary" data-bn="back">Open the job</button></div>`;
+    return wireBench(el, []);
+  }
+  if (!ensureJobSteps() && !(benchErr && benchErrSig === benchSig(ids))) {
+    const secs = benchSyncing ? Math.round((Date.now() - benchSyncing.t0) / 1000) : 0;
+    el.innerHTML = `${bar(`<h2 class="grow">${title}</h2>`)}
+      <div class="bn-empty card"><h2><span class="spinner"></span>Matching steps across ${ids.length} videos… ${secs}s</h2>
+      <p class="muted">One quick AI pass lines up every video's steps into one list, so you can see each step in every video.</p></div>`;
+    clearTimeout(renderBench.tick);
+    renderBench.tick = setTimeout(() => view === "bench" && benchSyncing && renderBench(), 1000);
+    return wireBench(el, []);
+  }
+
+  const steps = benchSteps();
+  state.bench ||= { i: 0, done: [] };
+  const b = state.bench;
+  b.i = Math.max(0, Math.min(b.i || 0, steps.length - 1));
+  const i = b.i;
+  const step = steps[i];
+  const vid = shownVid(step);
+  const own = refsIn(step, vid);
+  const nFrames = state.breakdowns[vid].data.steps.length;
+  const f = benchFrame != null && benchFrame < nFrames ? benchFrame : own[0]?.s ?? 0;
+  const fs = vStep(vid, f) || {};
+  const inStep = own.some((r) => r.s === f);
+  const v = vTitle(vid);
+  const done = new Set(b.done || []);
+  const parts = state.parts || [];
+  const got = parts.filter((x) => x.got).length;
+  const partsTxt = state.partsDone ? "Parts ✓" : parts.length ? `Parts ${got}/${parts.length}${got === parts.length ? " ✓" : ""}` : "Parts";
+  const last = i === steps.length - 1;
+  const others = ids.filter((id) => id !== vid);
+  const vcount = (st) => ids.filter((id) => refsIn(st, id).length).length;
+
+  const stepList = (mode) => mode === "video"
+    ? `<ol class="bn-steps">${state.breakdowns[vid].data.steps.map((s, k) => `
+        <li><button class="bn-step${k === f ? " on" : ""}" data-vstep="${k}"><span class="grow">${k + 1}. ${esc(s.title)}</span><span class="muted">${fmtTime(s.t)}</span></button></li>`).join("")}</ol>`
+    : `<ol class="bn-steps">${steps.map((st, k) => `
+        <li><button class="bn-step${k === i ? " on" : ""}${done.has(k) ? " done" : ""}" data-step="${k}" aria-current="${k === i}">
+          <span class="mark">${done.has(k) ? "✓" : k === i ? "●" : ""}</span><span class="grow">${k + 1}. ${esc(st.title)}</span>
+          <span class="muted nw">${vcount(st)} video${vcount(st) === 1 ? "" : "s"}</span></button></li>`).join("")}</ol>`;
+
+  const otherCard = (id) => {
+    const r = refsIn(step, id)[0];
+    return r
+      ? `<button class="bn-other" data-use="${id}" title="Use Video ${vNum(id)} for this step"><div class="shot">${frameHtml(id, r.s)}</div><span>V${vNum(id)} · ${fmtTime(vStep(id, r.s)?.t)}</span></button>`
+      : `<div class="bn-other none"><span>V${vNum(id)} · not shown</span></div>`;
+  };
+
+  el.innerHTML = `
+    <div class="bn-bar">
+      <button class="ghost" data-bn="back" aria-label="Back to the job">‹<span class="lbl"> Job</span></button>
+      <div class="bn-title grow"><b>${title}</b><span class="muted"> · ${carTxt}</span></div>
+      <button class="bn-pick" data-bn="list" aria-haspopup="dialog">Job step ${i + 1} of ${steps.length} ▾</button>
+      <span class="grow bn-sp"></span>
+      <button class="wide-only" data-bn="parts">🔩 ${partsTxt}</button>
+      <button class="wide-only" data-bn="notes">📝 Notes</button>
+      ${item?.status === "fixed" ? `<span class="badge fixed wide-only">✅ Fixed</span>` : `<button class="wide-only" data-bn="fixed">✅ Fixed</button>`}
+      <button class="ghost" data-bn="menu" aria-label="More">⋯</button>
+    </div>
+    ${benchErr ? `<div class="alert bn-alert"><b>⚠</b><span>Couldn't match the videos (${esc(benchErr)}). Showing Video 1's own steps. <button class="quiet" data-bn="resync">Try again</button></span></div>` : ""}
+    <div class="bn-grid">
+      <aside class="bn-rail" aria-label="Job steps"><div class="muted">Job steps</div>${stepList("job")}</aside>
+      <section class="bn-main">
+        <div class="bn-tabs" role="tablist" aria-label="Videos">${ids.map((id) => `<button role="tab" data-use="${id}" aria-selected="${id === vid}">Video ${vNum(id)}${refsIn(step, id).length ? "" : " —"}</button>`).join("")}</div>
+        <div class="bn-photo shot" data-bn="play" role="button" tabindex="0" aria-label="Play the video from here">${frameHtml(vid, f, { big: true })}</div>
+        <div class="bn-cap muted">Video ${vNum(vid)} · ${esc(v.channel || v.title || "")} · ${fmtTime(fs.t)}${inStep ? "" : ` · <b>video step ${f + 1}: ${esc(fs.title)}</b>`} · tap to play</div>
+        <div class="bn-strip">
+          <button data-flip="-1" aria-label="Previous frame" ${f <= 0 ? "disabled" : ""}>‹</button>
+          <div class="bn-frames">${state.breakdowns[vid].data.steps.map((s, k) =>
+            `<button class="bn-fr${k === f ? " on" : ""}${own.some((r) => r.s === k) ? " mine" : ""}" data-frame="${k}" aria-label="Frame at ${fmtTime(s.t)}">${frameHtml(vid, k)}</button>`).join("")}</div>
+          <button data-flip="1" aria-label="Next frame" ${f >= nFrames - 1 ? "disabled" : ""}>›</button>
+        </div>
+        <h2 class="bn-h">${i + 1} · ${esc(step.title)}</h2>
+        <div>${esc(step.detail || fs.detail || "")}</div>
+        ${fs.look_at ? `<div class="look">👀 ${esc(fs.look_at)}</div>` : ""}
+        ${fs.warning ? `<div class="gotcha">⚠️ ${esc(fs.warning)}</div>` : ""}
+        ${step.tools?.length ? `<div class="tags">${step.tools.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div>` : ""}
+        ${others.length ? `<div class="bn-others narrow-only">
+          <div class="row"><b class="grow">Same step, other videos</b><button class="quiet" data-bn="compare">Compare ›</button></div>
+          <div class="bn-other-row">${others.map(otherCard).join("")}</div></div>` : ""}
+        <div class="bn-nav">
+          <button class="big" data-go-step="${i - 1}" ${i === 0 ? "disabled" : ""}>‹ Step ${i}</button>
+          ${last ? `<button class="primary big" data-bn="finish">✓ Finish job</button>` : `<button class="primary big" data-next>Step ${i + 2} ›</button>`}
+        </div>
+      </section>
+      <aside class="bn-side" aria-label="Same step, other videos">
+        ${others.length ? `<div class="row"><span class="muted grow">Same step, other videos</span><button class="quiet" data-bn="compare">Compare</button></div>
+          <div class="bn-side-list">${others.map(otherCard).join("")}</div>` : ""}
+        ${benchTools([step]).length ? `<div><b>🧰 Tools</b><div class="tags">${benchTools([step]).map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div></div>` : ""}
+        <div class="row"><button data-bn="save">⭐ Save this photo</button></div>
+      </aside>
+    </div>
+    <button class="bn-drawer narrow-only" data-bn="drawer"><span class="grab"></span><span class="row"><b class="grow">🔩 ${partsTxt}</b><span class="muted">🧰 Tools · 📝 Notes</span></span></button>
+    <div id="sheet" class="hidden" role="dialog" aria-modal="true"></div>`;
+  wireBench(el, steps, { i, vid, f, step, stepList });
+  el.querySelector(".bn-fr.on")?.scrollIntoView({ block: "nearest", inline: "center" });
+  fetchMissing(ids.flatMap((id) => state.breakdowns[id].data.steps.map((_, k) => shotKey(id, k))), () => view === "bench" && renderBench());
+}
+
+function wireBench(el, steps, ctx = {}) {
+  const { i, vid, f, step, stepList } = ctx;
+  const b = state.bench;
+  const goStep = (k) => {
+    if (k < 0 || k >= steps.length) return;
+    b.i = k; b.at = Date.now(); benchFrame = null;
+    save(); renderBench();
+    el.scrollTo?.({ top: 0 }); scrollTo({ top: 0 });
+  };
+  const flip = (d) => { const n = state.breakdowns[vid].data.steps.length; benchFrame = Math.max(0, Math.min(n - 1, f + d)); renderBench(); };
+  const use = (id) => { b.vid = id; b.at = Date.now(); benchFrame = null; save(); renderBench(); };
+  const markDone = (k) => { b.done = [...new Set([...(b.done || []), k])]; };
+
+  el.querySelectorAll("[data-step]").forEach((n) => (n.onclick = () => { closeSheet(); goStep(+n.dataset.step); }));
+  el.querySelectorAll("[data-go-step]").forEach((n) => (n.onclick = () => goStep(+n.dataset.goStep)));
+  el.querySelectorAll("[data-next]").forEach((n) => (n.onclick = () => { markDone(i); goStep(i + 1); }));
+  el.querySelectorAll("[data-flip]").forEach((n) => (n.onclick = () => flip(+n.dataset.flip)));
+  el.querySelectorAll("[data-frame]").forEach((n) => (n.onclick = () => { benchFrame = +n.dataset.frame; renderBench(); }));
+  el.querySelectorAll("[data-use]").forEach((n) => (n.onclick = () => use(n.dataset.use)));
+
+  // swipe the big photo to flip frames
+  const ph = el.querySelector(".bn-photo");
+  if (ph) {
+    let x0 = null;
+    ph.addEventListener("touchstart", (e) => (x0 = e.touches[0].clientX), { passive: true });
+    ph.addEventListener("touchend", (e) => {
+      if (x0 == null) return;
+      const dx = e.changedTouches[0].clientX - x0;
+      x0 = null;
+      if (Math.abs(dx) > 50) { ph.dataset.swiped = "1"; flip(dx < 0 ? 1 : -1); }
+    });
+    ph.onkeydown = (e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), ph.click());
+  }
+
+  el.querySelectorAll("[data-bn]").forEach((n) => (n.onclick = (e) => {
+    const a = n.dataset.bn;
+    if (a === "back") return go("job");
+    if (a === "resync") { benchErr = ""; if (state.jobSteps) state.jobSteps.sig = ""; return renderBench(); }
+    if (a === "play") {
+      if (n.dataset.swiped) return delete n.dataset.swiped;
+      const s = vStep(vid, f);
+      return viewer({ vid, s, img: photos[shotKey(vid, f)], label: `${i + 1}. ${step.title}` }, { actions: `<button data-star>⭐ Save</button>`, onAction: (ev) => ev.target.dataset.star !== undefined && saveStep(vid, f) });
+    }
+    if (a === "save") return saveStep(vid, f);
+    if (a === "list") return openSheet(`<div class="sheet-h"><h2 class="grow">Job steps</h2><button data-close aria-label="Close">✕</button></div>
+      <div class="sheet-body">${stepList(benchListMode)}</div>
+      <div class="seg seg-sm sheet-foot" role="tablist"><button role="tab" data-lmode="job" aria-selected="${benchListMode === "job"}">Job steps</button><button role="tab" data-lmode="video" aria-selected="${benchListMode === "video"}">Video ${vNum(vid)} only</button></div>`,
+      (ev) => {
+        const t = ev.target.closest("button");
+        if (!t) return;
+        if (t.dataset.lmode) { benchListMode = t.dataset.lmode; closeSheet(); return el.querySelector("[data-bn=list]").click(); }
+        if (t.dataset.step) { closeSheet(); goStep(+t.dataset.step); }
+        if (t.dataset.vstep) {
+          const k = +t.dataset.vstep;
+          const js = steps.findIndex((st) => refsIn(st, vid).some((r) => r.s === k));
+          closeSheet();
+          if (js >= 0 && js !== i) { b.i = js; b.at = Date.now(); save(); }
+          benchFrame = k;
+          renderBench();
+        }
+      });
+    if (a === "compare") return openCompare(steps, i);
+    if (a === "drawer" || a === "parts" || a === "notes") return openPartsSheet(a === "notes");
+    if (a === "fixed" || a === "finish") {
+      if (a === "finish") markDone(i);
+      const item = state.library?.find((p) => p.id === state.currentId);
+      if (a === "fixed" || (b.done || []).length >= steps.length || confirm(`Mark “${projectTitle()}” fixed? (${steps.length - (b.done || []).length} step(s) not ticked)`)) {
+        b.done = steps.map((_, k) => k);
+        if (item) setStatus(item, "fixed"); else addToLibrary("fixed");
+        save();
+        return go("home");
+      }
+      return save();
+    }
+    if (a === "menu") {
+      const yt = `https://www.youtube.com/watch?v=${vid}&t=${Math.floor(vStep(vid, f)?.t || 0)}s`;
+      return openSheet(`<div class="sheet-h"><h2 class="grow">Workbench</h2><button data-close aria-label="Close">✕</button></div>
+        <div class="sheet-body bn-menu">
+          <button data-m="job">📋 Job page: videos, parts, step photos</button>
+          <button data-m="home">🏠 Home board</button>
+          <a class="btnlike" href="${yt}" target="_blank" rel="noopener">▶ Video ${vNum(vid)} on YouTube at ${fmtTime(vStep(vid, f)?.t)} ↗</a>
+          ${benchVideos().length > 1 ? `<button data-m="resync">🔄 Match the videos' steps again</button>` : ""}
+          <button data-m="undo">↺ Untick every step</button>
+        </div>`, (ev) => {
+        const m = ev.target.closest("[data-m]")?.dataset.m;
+        if (!m) return;
+        closeSheet();
+        if (m === "job") go("job");
+        else if (m === "home") go("home");
+        else if (m === "resync") { benchErr = ""; if (state.jobSteps) state.jobSteps.sig = ""; renderBench(); }
+        else if (m === "undo") { b.done = []; save(); renderBench(); }
+      });
+    }
+  }));
+}
+
+function openCompare(steps, i) {
+  const step = steps[i];
+  const cur = shownVid(step);
+  openSheet(`<div class="sheet-h"><h2 class="grow">Step ${i + 1} · ${esc(step.title)}</h2><button data-close aria-label="Close">✕</button></div>
+    <div class="sheet-body cmp">${benchVideos().map((id) => {
+      const r = refsIn(step, id)[0];
+      const v = vTitle(id);
+      if (!r) return `<div class="cmp-card none muted">Video ${vNum(id)} · ${esc(v.channel || "")} skips this step</div>`;
+      const s = vStep(id, r.s) || {};
+      return `<div class="cmp-card${id === cur ? " on" : ""}">
+        <div class="row"><b class="grow">Video ${vNum(id)} · ${esc(v.channel || v.title || "")}</b><span class="muted">${fmtTime(s.t)}</span></div>
+        <div class="shot" data-play="${id}:${r.s}">${frameHtml(id, r.s, { big: true })}</div>
+        <div class="row"><span class="grow">${r.tip ? `“${esc(r.tip)}”` : esc(s.title)}</span>${id === cur ? `<span class="badge fixed">Using</span>` : `<button class="primary" data-use="${id}">Use</button>`}</div>
+      </div>`;
+    }).join("")}</div>`, (e) => {
+    const u = e.target.closest("[data-use]")?.dataset.use;
+    const p = e.target.closest("[data-play]")?.dataset.play;
+    if (u) { state.bench.vid = u; state.bench.at = Date.now(); benchFrame = null; save(); closeSheet(); renderBench(); }
+    else if (p) { const [id, k] = p.split(":"); const s = vStep(id, +k); viewer({ vid: id, s, img: photos[shotKey(id, +k)], label: `${i + 1}. ${step.title} — Video ${vNum(id)}` }); }
+  });
+}
+
+function openPartsSheet(focusNotes) {
+  const parts = state.parts || [];
+  const tools = benchTools(benchSteps());
+  const draw = () => {
+    const pend = pendingParts();
+    openSheet(`<div class="sheet-h"><h2 class="grow">Parts, tools &amp; notes</h2><button data-close aria-label="Close">✕</button></div>
+      <div class="sheet-body">
+        <h3>🔩 Parts</h3>
+        ${parts.length ? `<ul class="checks">${parts.map((x) => `<li><label><input type="checkbox" data-got="${esc(x.id)}" ${x.got ? "checked" : ""}/> <span class="grow">${esc(x.name)}${x.qty > 1 ? ` ×${x.qty}` : ""}</span>
+          <span class="muted nw">${x.paid != null ? money(x.paid) : x.low != null ? "≈ " + esc(range(x)) : ""}</span></label></li>`).join("")}</ul>`
+          : `<p class="muted">No parts listed${pend.length ? ` yet (${pend.length} to price on the job page)` : ""}.</p>`}
+        <label class="chk"><input type="checkbox" data-alldone ${state.partsDone ? "checked" : ""}/> I have all the parts</label>
+        ${tools.length ? `<h3>🧰 Tools</h3><div class="tags">${tools.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div>` : ""}
+        <h3>📝 Notes</h3>
+        <textarea id="benchNotes" rows="4" placeholder="What you did, part numbers, what was a pain…">${esc(state.notes || "")}</textarea>
+      </div>`, () => {});
+    const sh = $("#sheet");
+    sh.querySelectorAll("[data-got]").forEach((c) => (c.onchange = () => { parts.find((x) => x.id === c.dataset.got).got = c.checked; save(); }));
+    sh.querySelector("[data-alldone]").onchange = (e) => { state.partsDone = e.target.checked; save(); };
+    $("#benchNotes").oninput = (e) => { state.notes = e.target.value; save(); };
+    if (focusNotes) $("#benchNotes").focus();
+  };
+  draw();
+}
+
+function openSheet(html, onClick) {
+  const sh = $("#sheet");
+  if (!sh) return;
+  sh.innerHTML = `<div class="sheet-in">${html}</div>`;
+  sh.classList.remove("hidden");
+  sh.onclick = (e) => {
+    if (e.target === sh || e.target.closest("[data-close]")) return closeSheet();
+    onClick(e);
+  };
+  const onKey = (e) => e.key === "Escape" && closeSheet();
+  document.addEventListener("keydown", onKey, { once: true });
+}
+function closeSheet() {
+  const sh = $("#sheet");
+  if (!sh || sh.classList.contains("hidden")) return;
+  sh.classList.add("hidden");
+  sh.innerHTML = "";
+  if (view === "bench") renderBench(); // parts/notes may have changed the top bar
+}

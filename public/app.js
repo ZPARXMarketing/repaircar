@@ -6,7 +6,7 @@ const state = JSON.parse(localStorage.getItem("repairState") || "{}");
 // Photos live in IndexedDB (see photo storage below) and, with sync on, in the cloud.
 const SHARE = new URLSearchParams(location.search).get("share"); // read-only share link mode
 let SYNC = false;
-const PROJECT_FIELDS = ["car", "symptoms", "part", "history", "diagnosis", "problem", "videoSets", "breakdowns", "active", "notes", "parts", "partsSeen"];
+const PROJECT_FIELDS = ["car", "symptoms", "part", "history", "diagnosis", "problem", "videoSets", "breakdowns", "active", "notes", "parts", "partsSeen", "partsDone", "jobSteps", "bench"];
 
 const save = () => {
   if (SHARE) return;
@@ -244,6 +244,7 @@ function selectCar(id) {
   if (state.diagnosis || state.part) clearCurrent();
   state.carId = id;
   state.car = { ...selectedCar() };
+  if (view === "cars" && (state.cars || []).length > 1) { homeView.car = id; homeView.stage = ""; saveHomeView(); }
   save();
   renderAll();
 }
@@ -278,6 +279,7 @@ $("#replaceBtn").onclick = (e) => {
   const part = $("#part").value.trim();
   if (!state.carId) return toast("Pick a car first");
   if (!part) return toast("Type the part you're replacing");
+  if (view !== "job") go("job");
   if ((state.diagnosis || state.part) && state.part !== part) { ensureInLibrary(); clearCurrent(); } // new job, old one stays in the Library
   state.part = part;
   state.car = { ...selectedCar() };
@@ -290,6 +292,7 @@ $("#diagnoseBtn").onclick = (e) => {
   const symptoms = $("#symptoms").value.trim();
   if (!state.carId) return toast("Pick a car first");
   if (!symptoms) return toast("Describe what it's doing");
+  if (view !== "job") go("job");
   const car = { ...selectedCar() };
   busy(e.currentTarget, "Thinking like a mechanic…", async () => {
     if (state.part && !state.diagnosis) { ensureInLibrary(); clearCurrent(); } // was a replace-a-part job
@@ -303,14 +306,17 @@ $("#diagnoseBtn").onclick = (e) => {
   });
 };
 
-$("#newBtn").onclick = () => {
+// ＋ New: the current job is already saved on the board, so just start fresh on the job page.
+function newRepair() {
   ensureInLibrary();
-  if ((state.diagnosis || state.part) && !confirm("Start a new repair? This one stays in 📚 Saved jobs – open it from there any time.")) return;
   clearCurrent();
   save();
   renderAll();
-  scrollTo({ top: 0, behavior: "smooth" });
-};
+  go("job");
+  $("#intake").open = true;
+  if (!(state.cars || []).length) openCarForm("new");
+}
+$("#newBtn").onclick = newRepair;
 
 function clearCurrent() {
   const car = state.car;
@@ -464,10 +470,10 @@ const paidTotal = (parts = []) => (parts || []).reduce((n, x) => n + (Number(x.p
 const normPart = (s) => String(s || "").trim().toLowerCase();
 
 // Part names this job mentions that haven't been priced or removed yet.
-function pendingParts() {
-  const seen = new Set((state.partsSeen || []).map(normPart));
-  const have = new Set((state.parts || []).map((x) => normPart(x.name)));
-  const raw = [state.part, state.problem?.part, ...Object.values(state.breakdowns || {}).flatMap((b) => b.data?.parts || [])];
+function pendingParts(s = state) {
+  const seen = new Set((s.partsSeen || []).map(normPart));
+  const have = new Set((s.parts || []).map((x) => normPart(x.name)));
+  const raw = [s.part, s.problem?.part, ...Object.values(s.breakdowns || {}).flatMap((b) => b.data?.parts || [])];
   const out = [];
   for (const r of raw) {
     const k = normPart(r);
@@ -520,7 +526,7 @@ function renderParts() {
   const el = $("#parts");
   const parts = state.parts || [];
   const pend = pendingParts();
-  if (!parts.length && !pend.length) return el.classList.add("hidden");
+  if (!parts.length && !pend.length && !state.part) return el.classList.add("hidden");
   const t = partsTotals();
   sec(el, "parts", "🔩 Parts &amp; prices", `<span id="partsMeta">${esc(t.meta)}</span>`, `
     ${pend.length ? `<div class="banner">
@@ -529,6 +535,7 @@ function renderParts() {
     ${parts.length ? `<ul class="parts">${parts.map((x) => `
       <li class="part">
         <div class="part-head">
+          <label class="got"><input type="checkbox" data-got="${esc(x.id)}" ${x.got ? "checked" : ""} aria-label="Got ${esc(x.name)}" /> Got it</label>
           <b class="grow">${esc(x.name)}${x.qty > 1 ? ` <span class="muted">×${x.qty}</span>` : ""}</b>
           ${x.low != null ? `<span class="tag" title="AI estimate">≈ ${esc(range(x))}</span>` : ""}
           <button class="quiet" data-rm="${esc(x.id)}" aria-label="Remove ${esc(x.name)}">✕</button>
@@ -542,6 +549,7 @@ function renderParts() {
       </li>`).join("")}</ul>` : ""}
     <div class="qa"><input id="addPart" placeholder="Add a part, e.g. coolant, drain plug gasket" aria-label="Add a part" /><button id="addPartBtn">Add</button></div>
     <div class="totals" id="partsTotals">${t.line}</div>
+    <label class="chk"><input type="checkbox" id="partsDone" ${state.partsDone ? "checked" : ""} /> I have all the parts <span class="muted">(moves the job to Ready to wrench)</span></label>
     <p class="muted">≈ prices are AI estimates for typical US stores, not live prices. Tap a store to see today's price for your car. 🔎 Compare searches many stores at once.</p>`, true);
 
   if ($("#pricePend")) $("#pricePend").onclick = (e) => priceParts(pend, e.currentTarget);
@@ -559,10 +567,14 @@ function renderParts() {
   };
   el.querySelectorAll("[data-paid]").forEach((n) => (n.oninput = () => {
     const v = parseFloat(n.value.replace(/[^\d.]/g, ""));
-    find(n.dataset.paid).paid = Number.isFinite(v) ? v : null;
+    const x = find(n.dataset.paid);
+    x.paid = Number.isFinite(v) ? v : null;
+    if (x.paid != null && !x.got) { x.got = true; const c = el.querySelector(`[data-got="${x.id}"]`); if (c) c.checked = true; }
     save();
     refreshTotals();
   }));
+  el.querySelectorAll("[data-got]").forEach((n) => (n.onchange = () => { find(n.dataset.got).got = n.checked; save(); }));
+  $("#partsDone").onchange = (e) => { state.partsDone = e.target.checked; save(); };
   el.querySelectorAll("[data-where]").forEach((n) => (n.oninput = () => { find(n.dataset.where).where = n.value; save(); }));
   el.querySelectorAll("[data-rm]").forEach((b) => (b.onclick = () => {
     const x = find(b.dataset.rm);
@@ -827,6 +839,7 @@ function renderProject() {
         ${item ? `<span class="badge ${item.status}">${item.status === "fixed" ? "✅ Fixed" : "🔧 In progress"}</span> <span class="muted">· auto-saved to Saved jobs</span>` : ""}
       </div>
       <div class="row">
+        ${Object.keys(state.breakdowns || {}).length ? `<button class="primary" id="openBench">🧰 Open Workbench</button>` : ""}
         ${item?.status === "fixed" ? `<button id="markOpen">Reopen</button>` : `<button id="markFixed">✅ Mark fixed</button>`}
       </div>
     </div>
@@ -834,6 +847,7 @@ function renderProject() {
   $("#notes").oninput = (e) => { state.notes = e.target.value; save(); };
   if ($("#markFixed")) $("#markFixed").onclick = () => { if (!item) addToLibrary("fixed"); else setStatus(item, "fixed"); };
   if ($("#markOpen")) $("#markOpen").onclick = () => setStatus(item, "in_progress");
+  if ($("#openBench")) $("#openBench").onclick = () => go("bench");
 }
 
 // Every repair lives in the Library from its first diagnosis, so nothing can be lost.
@@ -888,11 +902,10 @@ const libScope = () => {
 function renderLibrary() {
   const el = $("#library");
   const { all, car, items } = libScope();
-  $("#jobsBtn").classList.toggle("hidden", !all.length);
-  if (!all.length) return el.classList.add("hidden");
+  if (!all.length) { renderHome(); return el.classList.add("hidden"); }
   const n = (st) => items.filter((p) => p.status === st).length;
   const scoped = car && !state.libAll;
-  sec(el, "library", `📚 Saved jobs <span class="muted">(${items.length})</span>`, `<span id="syncBadge">${SYNC ? "☁️ Synced" : "This device only"}</span>`, `
+  sec(el, "library", `📚 All jobs · search <span class="muted">(${items.length})</span>`, `<span id="syncBadge">${SYNC ? "☁️ Synced" : "This device only"}</span>`, `
     ${car && (all.length !== items.length || state.libAll) ? `<div class="seg seg-sm" role="tablist" aria-label="Which car">
       <button role="tab" data-scope="car" aria-selected="${!!scoped}">${esc(carLabel(car))} (${all.filter((p) => p.carId === car.id).length})</button>
       <button role="tab" data-scope="all" aria-selected="${!scoped}">All cars (${all.length})</button></div>` : ""}
@@ -907,12 +920,13 @@ function renderLibrary() {
           `<option value="${k}" ${libView.sort === k ? "selected" : ""}>${l}</option>`).join("")}</select>
       </label>
     </div>` : ""}
-    <div id="libList"></div>`, true);
+    <div id="libList"></div>`, false);
   el.querySelectorAll("[data-scope]").forEach((b) => (b.onclick = () => { state.libAll = b.dataset.scope === "all"; save(); renderLibrary(); }));
   el.querySelectorAll("[data-status]").forEach((b) => (b.onclick = () => { libView.status = b.dataset.status; saveLibView(); renderLibrary(); }));
   if ($("#libQ")) $("#libQ").oninput = (e) => { libView.q = e.target.value; renderLibList(); };
   if ($("#libSort")) $("#libSort").onchange = (e) => { libView.sort = e.target.value; saveLibView(); renderLibList(); };
   renderLibList();
+  renderHome();
 }
 
 function renderLibList() {
@@ -999,10 +1013,10 @@ function renderLibList() {
   }));
 }
 
-$("#jobsBtn").onclick = () => { openSec("library"); $("#library").scrollIntoView({ behavior: "smooth" }); };
-
-function openProject(p) {
-  if (p.id === state.currentId) return $("#project").scrollIntoView({ behavior: "smooth" });
+// Open a saved job, on its job page (default) or straight in the Workbench.
+function openProject(p, where = "job") {
+  if (!p) return;
+  if (p.id === state.currentId) return go(where);
   ensureInLibrary();
   clearCurrent();
   Object.assign(state, JSON.parse(JSON.stringify(p.snapshot || {})));
@@ -1014,7 +1028,7 @@ function openProject(p) {
   save();
   loadIntake();
   renderAll();
-  $("#project").scrollIntoView({ behavior: "smooth" });
+  go(where);
 }
 
 async function shareProject(p, btn) {
@@ -1435,7 +1449,31 @@ function renderAll() {
   renderVideos();
   renderParts();
   renderBreakdown();
+  renderHome();
+  if (view === "bench") renderBench();
 }
+
+/* ---------------- views: Home (board) · Job page · Workbench · Cars ----------------
+   The URL hash keeps the view, so the back button / back swipe goes Workbench → Job → Home. */
+let view = "home";
+const VIEWS = ["home", "job", "bench", "cars"];
+const hashView = () => { const h = location.hash.slice(1); return VIEWS.includes(h) ? h : "home"; };
+function showView(v) {
+  view = v;
+  document.body.dataset.view = v;
+  if (v === "home") renderHome();
+  if (v === "bench") { benchFrame = null; renderBench(); }
+  if (v === "cars") { $("#intake").open = true; renderGarage(); }
+  scrollTo({ top: 0 });
+}
+function go(v) {
+  if (v === view && hashView() === v) return showView(v);
+  history.pushState(null, "", v === "home" ? location.pathname + location.search : "#" + v);
+  showView(v);
+}
+addEventListener("popstate", () => { closeSheet(); showView(hashView()); });
+$("#homeBtn").onclick = () => go("home");
+$("#carsBtn").onclick = () => go("cars");
 
 // migrate older saves (one video, photos in localStorage)
 state.breakdowns ||= {};
@@ -1450,6 +1488,8 @@ delete state.breakdown; delete state.video; delete state.shots;
 
 async function boot() {
   if (SHARE) return renderShare();
+  view = hashView();
+  document.body.dataset.view = view;
   loadIntake();
   try {
     await loadPhotos();
@@ -1538,6 +1578,7 @@ function openLink() {
   const hit = findJob(part, car);
   if (hit) return openProject(hit);
   state.tab = "replace";
+  go("job");
   if (car && car.id !== state.carId) selectCar(car.id);
   renderGarage();
   $("#intake").open = true;
