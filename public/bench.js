@@ -24,7 +24,8 @@ function benchVideos() {
   const rank = (id) => (order.includes(id) ? order.indexOf(id) : 999);
   return ids.sort((a, b) => rank(a) - rank(b));
 }
-const benchSig = (ids) => ids.map((id) => `${id}:${state.breakdowns[id].data.steps.length}`).join(",");
+// "v2": job steps matched before the second matching pass get matched again.
+const benchSig = (ids) => "v2|" + ids.map((id) => `${id}:${state.breakdowns[id].data.steps.length}`).join(",");
 const vStep = (vid, s) => state.breakdowns[vid]?.data?.steps?.[s];
 const vTitle = (vid) => state.breakdowns[vid]?.video || {};
 const vNum = (vid) => benchVideos().indexOf(vid) + 1;
@@ -154,7 +155,7 @@ function renderBench() {
     const r = refsIn(step, id)[0];
     return r
       ? `<button class="bn-other" data-use="${id}" title="Use Video ${vNum(id)} for this step"><div class="shot">${frameHtml(id, r.s)}</div><span>V${vNum(id)} · ${fmtTime(vStep(id, r.s)?.t)}</span></button>`
-      : `<div class="bn-other none"><span>V${vNum(id)} · not shown</span></div>`;
+      : `<div class="bn-other none"><span>V${vNum(id)} · not in this video${vTitle(id).stage ? `<br><span class="muted">${esc(vTitle(id).stage)}</span>` : ""}</span></div>`;
   };
 
   el.innerHTML = `
@@ -311,7 +312,7 @@ function openCompare(steps, i) {
     <div class="sheet-body cmp">${benchVideos().map((id) => {
       const r = refsIn(step, id)[0];
       const v = vTitle(id);
-      if (!r) return `<div class="cmp-card none muted">Video ${vNum(id)} · ${esc(v.channel || "")} skips this step</div>`;
+      if (!r) return `<div class="cmp-card none muted">Video ${vNum(id)} · ${esc(v.channel || "")} skips this step${v.stage ? ` (${esc(v.stage)})` : ""}</div>`;
       const s = vStep(id, r.s) || {};
       return `<div class="cmp-card${id === cur ? " on" : ""}">
         <div class="row"><b class="grow">Video ${vNum(id)} · ${esc(v.channel || v.title || "")}</b><span class="muted">${fmtTime(s.t)}</span></div>
