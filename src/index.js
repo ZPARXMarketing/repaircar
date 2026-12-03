@@ -231,15 +231,38 @@ async function videoLlm(env, prompt, videoUrl) {
   throw new Error(`OpenRouter video: ${lastErr.message}`);
 }
 
+// Models sometimes wrap JSON in code fences or chat, or get cut off at max_tokens. Try, in order:
+// the whole text, the outermost {...}, then (cut off) the longest prefix that ends on a complete
+// object/array, closed off. A cut-off list keeps every item that came through whole.
 function parseJson(text) {
-  text = text.replace(/```(?:json)?/g, "").trim();
-  try {
-    return JSON.parse(text);
-  } catch {
-    const m = text.match(/\{[\s\S]*\}/);
-    if (m) return JSON.parse(m[0]);
-    throw new Error("Model did not return valid JSON");
+  text = String(text || "").replace(/```(?:json)?/gi, "").trim();
+  try { return JSON.parse(text); } catch {}
+  const start = text.indexOf("{");
+  if (start >= 0) {
+    const end = text.lastIndexOf("}");
+    if (end > start) { try { return JSON.parse(text.slice(start, end + 1)); } catch {} }
+    const fixed = closeTruncated(text.slice(start));
+    if (fixed) { try { return JSON.parse(fixed); } catch {} }
   }
+  throw new Error("Model did not return valid JSON");
+}
+
+function closeTruncated(t) {
+  const stack = [];
+  let inStr = false, esc = false, cut = -1, cutStack = null;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (inStr) { if (esc) esc = false; else if (c === "\\") esc = true; else if (c === '"') inStr = false; continue; }
+    if (c === '"') inStr = true;
+    else if (c === "{" || c === "[") stack.push(c === "{" ? "}" : "]");
+    else if (c === "}" || c === "]") {
+      stack.pop();
+      if (!stack.length) return t.slice(0, i + 1);
+      cut = i; cutStack = [...stack];
+    }
+  }
+  if (cut < 0) return null;
+  return t.slice(0, cut + 1).replace(/,\s*$/, "") + cutStack.reverse().join("");
 }
 
 /* ----------------------------- diagnose ----------------------------- */
@@ -361,7 +384,8 @@ async function jobSteps(env, { car, job = "", videos = [] }) {
       role: "system",
       content: `You merge several repair videos' step lists into ONE shared list of "job steps" for the owner's actual job, so they can see what every video shows for the same step.
 Return ONLY JSON:
-{"steps":[{"title":"short job step title","detail":"what to do, 1-2 sentences, combining the videos","tools":["tools/socket sizes for this step"],"refs":[{"v":video number,"s":step number in that video,"tip":"max 8 words: what this video adds for this step, e.g. 'breaker bar makes it easier'"}]}]}
+{"steps":[{"title":"short job step title","detail":"what to do, 1-2 sentences, combining the videos","tools":["tools/socket sizes for this step"],"refs":[{"v":video number,"s":step number in that video,"tip":"max 6 words, or empty"}]}]}
+Keep it compact: no extra fields, detail max 2 short sentences, tip only when a video adds something useful (e.g. "breaker bar makes it easier").
 Rules:
 - Order job steps in the order the owner does the work on THIS car.
 - These videos mostly show the SAME job, so most job steps should have refs from most videos. Go through every video's list and place every step that shows real work.
@@ -371,7 +395,7 @@ Rules:
 - 5-25 job steps. Only use video and step numbers from the list.`,
     },
     { role: "user", content: `Vehicle: ${carString(car)}\nJob: ${clip(job, 200)}\n\n${listing}` },
-  ], { maxTokens: 6000 });
+  ], { maxTokens: 16000 }); // 4-8 videos of refs is long; 6000 cut it off mid-JSON
 
   // Numbers can come back as "2", "Video 2" or "V2": take the digits.
   const num = (x) => Number(String(x ?? "").match(/\d+/)?.[0] ?? NaN);
@@ -409,7 +433,7 @@ Return ONLY JSON: {"place":[{"v":video number,"s":step number,"j":job step numbe
           content: `Vehicle: ${carString(car)}\nJob: ${clip(job, 200)}\n\nJob steps:\n${steps.map((st, k) => `${k + 1}. ${st.title} – ${st.detail}`).join("\n")}\n\nNot placed yet:\n${left
             .slice(0, 120).map(({ vi, si, st }) => `Video ${vi + 1} step ${si + 1}: ${clip(st.title, 100)} – ${clip(st.detail, 160)}`).join("\n")}`,
         },
-      ], { maxTokens: 4000 });
+      ], { maxTokens: 8000 });
       const ok = new Set(left.map(({ vi, si }) => `${vi}:${si}`));
       for (const p of Array.isArray(more.place) ? more.place : []) {
         const vi = num(p?.v) - 1, si = num(p?.s) - 1, j = num(p?.j) - 1;
