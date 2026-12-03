@@ -4,6 +4,7 @@
 //   POST /api/videos     -> ordered YouTube playlist for one problem
 //   POST /api/breakdown  -> timestamped repair steps for one video
 //   POST /api/ask        -> free-form follow-up question
+//   POST /api/prices     -> estimated price range per part (AI estimate, no live store prices)
 //   GET  /api/config     -> whether a password is required / sync is on
 //   GET|PUT /api/sync, GET|PUT|DELETE /api/photo, POST /api/share  -> cloud sync (KV)
 //   GET  /api/shared/<token>  -> public read-only project for share links
@@ -49,6 +50,8 @@ export default {
           return json(await breakdown(env, body));
         case "/api/ask":
           return json(await ask(env, body));
+        case "/api/prices":
+          return json(await prices(env, body));
         default:
           return json({ error: "Not found" }, 404);
       }
@@ -288,6 +291,47 @@ async function ask(env, { car, problem, question, context = "" }) {
     { jsonMode: false, maxTokens: 2000 }
   );
   return { answer };
+}
+
+/* ----------------------------- parts prices ----------------------------- */
+// Rough US retail price ranges from the model's knowledge. There's no free live-price API for
+// RockAuto/AutoZone/etc., so the app pairs these estimates with search links to real stores.
+// `have` = parts already on the job; `add` = new raw names (from videos or typed). Returns only
+// parts that aren't already covered, merged so "alternator" and "New alternator (reman)" become one.
+async function prices(env, { car, job = "", have = [], add = [] }) {
+  add = add.map((x) => String(x).slice(0, 200)).filter(Boolean).slice(0, 40);
+  if (!add.length) return { parts: [] };
+  const out = await llm(env, [
+    {
+      role: "system",
+      content: `You price car parts for a DIY owner in the US. Return ONLY JSON:
+{"parts":[{"name":"short clean part name, e.g. 'Alternator'","qty":number to buy,"low":USD integer,"high":USD integer,"note":"one short line: OEM vs aftermarket, reman/core charge, kit vs single, or empty","search":"short store search phrase for this part on this car, e.g. 'alternator' or 'front brake pads ceramic'"}]}
+Rules:
+- One entry per distinct part to BUY. Merge duplicates and variants into one. Drop anything already in "Already on the list".
+- Drop tools, and drop things that aren't bought (e.g. "old alternator", "bolts" that are reused).
+- Fluids and consumables count (oil, coolant, threadlocker) if the job uses them.
+- low/high = typical price for the whole qty at common US online/auto-parts stores, budget aftermarket to OEM. Be specific to this exact vehicle.`,
+    },
+    {
+      role: "user",
+      content: `Vehicle: ${carString(car)}\nJob: ${String(job).slice(0, 200)}\nAlready on the list: ${have.slice(0, 40).join("; ") || "(none)"}\nNew parts to price:\n${add.map((x) => "- " + x).join("\n")}`,
+    },
+  ]);
+  const num = (n) => (Number.isFinite(Number(n)) && Number(n) >= 0 ? Math.round(Number(n)) : null);
+  const parts = (out.parts || [])
+    .filter((p) => p && p.name)
+    .map((p) => {
+      const nums = [num(p.low), num(p.high)].filter((n) => n != null);
+      return {
+        name: String(p.name).slice(0, 80),
+        qty: Math.max(1, Math.round(Number(p.qty) || 1)),
+        low: nums.length ? Math.min(...nums) : null,
+        high: nums.length ? Math.max(...nums) : null,
+        note: String(p.note || "").slice(0, 160),
+        search: String(p.search || p.name).slice(0, 80),
+      };
+    });
+  return { parts };
 }
 
 /* ----------------------------- YouTube search ----------------------------- */

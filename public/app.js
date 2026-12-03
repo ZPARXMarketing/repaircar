@@ -6,7 +6,7 @@ const state = JSON.parse(localStorage.getItem("repairState") || "{}");
 // Photos live in IndexedDB (see photo storage below) and, with sync on, in the cloud.
 const SHARE = new URLSearchParams(location.search).get("share"); // read-only share link mode
 let SYNC = false;
-const PROJECT_FIELDS = ["car", "symptoms", "part", "history", "diagnosis", "problem", "videoSets", "breakdowns", "active", "notes"];
+const PROJECT_FIELDS = ["car", "symptoms", "part", "history", "diagnosis", "problem", "videoSets", "breakdowns", "active", "notes", "parts", "partsSeen"];
 
 const save = () => {
   if (SHARE) return;
@@ -450,6 +450,130 @@ function renderVideos() {
   }));
 }
 
+/* ---------------- parts + prices ----------------
+   state.parts: [{id, name, qty, low, high, note, search, paid, where}]   (low/high = AI estimate, USD)
+   state.partsSeen: raw part names already priced or removed, so they don't come back.
+   No free API has live prices for RockAuto/AutoZone/etc., so each part gets an AI price range
+   plus search links that open the real stores for this car. "I paid" is what the user enters. */
+const money = (n) => {
+  const cents = Number(n) % 1 !== 0;
+  return "$" + Number(n).toLocaleString(undefined, { minimumFractionDigits: cents ? 2 : 0, maximumFractionDigits: cents ? 2 : 0 });
+};
+const range = (x) => (x.low == null ? "—" : x.low === x.high ? money(x.low) : `${money(x.low)}–${money(x.high)}`);
+const paidTotal = (parts = []) => (parts || []).reduce((n, x) => n + (Number(x.paid) || 0), 0);
+const normPart = (s) => String(s || "").trim().toLowerCase();
+
+// Part names this job mentions that haven't been priced or removed yet.
+function pendingParts() {
+  const seen = new Set((state.partsSeen || []).map(normPart));
+  const have = new Set((state.parts || []).map((x) => normPart(x.name)));
+  const raw = [state.part, state.problem?.part, ...Object.values(state.breakdowns || {}).flatMap((b) => b.data?.parts || [])];
+  const out = [];
+  for (const r of raw) {
+    const k = normPart(r);
+    if (k && !seen.has(k) && !have.has(k) && !out.some((x) => normPart(x) === k)) out.push(String(r).trim());
+  }
+  return out;
+}
+
+function storeLinks(part) {
+  const c = state.car || {};
+  const q = encodeURIComponent([c.year, c.make, c.model, c.engine, part.search || part.name].filter(Boolean).join(" "));
+  const slug = (x) => encodeURIComponent(String(x || "").trim().toLowerCase()).replace(/%20/g, "+");
+  const rock = c.make && c.year && c.model ? `https://www.rockauto.com/en/catalog/${slug(c.make)},${slug(c.year)},${slug(c.model)}` : "https://www.rockauto.com/";
+  return [
+    ["🔎 Compare", `https://www.google.com/search?tbm=shop&q=${q}`],
+    ["RockAuto", rock],
+    ["AutoZone", `https://www.autozone.com/searchresult?searchText=${q}`],
+    ["O'Reilly", `https://www.oreillyauto.com/search?q=${q}`],
+    ["Advance", `https://shop.advanceautoparts.com/web/SearchResults?searchTerm=${q}`],
+    ["Amazon", `https://www.amazon.com/s?k=${q}&i=automotive`],
+    ["eBay", `https://www.ebay.com/sch/i.html?_nkw=${q}&_sacat=6030`],
+  ].map(([l, u]) => `<a class="store" href="${esc(u)}" target="_blank" rel="noopener">${l}</a>`).join("");
+}
+
+function partsTotals() {
+  const parts = state.parts || [];
+  const priced = parts.filter((x) => x.low != null);
+  const low = priced.reduce((n, x) => n + x.low, 0), high = priced.reduce((n, x) => n + x.high, 0);
+  const paid = paidTotal(parts), nPaid = parts.filter((x) => x.paid != null).length;
+  return {
+    meta: [priced.length && `≈ ${range({ low, high })}`, nPaid && `paid ${money(paid)}`].filter(Boolean).join(" · ") || `${parts.length} parts`,
+    line: `${priced.length ? `<span>Estimated: <b>${range({ low, high })}</b></span>` : ""}${nPaid ? `<span>You paid: <b>${money(paid)}</b> <span class="muted">(${nPaid} of ${parts.length} parts)</span></span>` : ""}`,
+  };
+}
+
+async function priceParts(add, btn) {
+  await busy(btn, "Pricing…", async () => {
+    const { parts } = await api("/api/prices", { car: state.car, job: projectTitle(), have: (state.parts || []).map((x) => x.name), add });
+    state.parts ||= [];
+    for (const x of parts) if (!state.parts.some((y) => normPart(y.name) === normPart(x.name))) state.parts.push({ id: Math.random().toString(36).slice(2, 9), ...x, paid: null, where: "" });
+    state.partsSeen = [...(state.partsSeen || []), ...add];
+    secOpen.parts = true;
+    save();
+    renderParts();
+    if (!parts.length) toast("Already on the list");
+  });
+}
+
+function renderParts() {
+  const el = $("#parts");
+  const parts = state.parts || [];
+  const pend = pendingParts();
+  if (!parts.length && !pend.length) return el.classList.add("hidden");
+  const t = partsTotals();
+  sec(el, "parts", "🔩 Parts &amp; prices", `<span id="partsMeta">${esc(t.meta)}</span>`, `
+    ${pend.length ? `<div class="banner">
+      <div><b>${pend.length} part${pend.length === 1 ? "" : "s"} to price</b><br><span class="muted">${pend.map(esc).join(" · ")}</span></div>
+      <button class="primary" id="pricePend">💲 Price ${pend.length === 1 ? "it" : "them"}</button></div>` : ""}
+    ${parts.length ? `<ul class="parts">${parts.map((x) => `
+      <li class="part">
+        <div class="part-head">
+          <b class="grow">${esc(x.name)}${x.qty > 1 ? ` <span class="muted">×${x.qty}</span>` : ""}</b>
+          ${x.low != null ? `<span class="tag" title="AI estimate">≈ ${esc(range(x))}</span>` : ""}
+          <button class="quiet" data-rm="${esc(x.id)}" aria-label="Remove ${esc(x.name)}">✕</button>
+        </div>
+        ${x.note ? `<div class="muted">${esc(x.note)}</div>` : ""}
+        <div class="stores">${storeLinks(x)}</div>
+        <div class="paid-row">
+          <label class="paid">I paid $<input inputmode="decimal" data-paid="${esc(x.id)}" value="${x.paid ?? ""}" placeholder="0.00" aria-label="What you paid for ${esc(x.name)}" /></label>
+          <input data-where="${esc(x.id)}" value="${esc(x.where || "")}" placeholder="Where (optional)" aria-label="Where you bought ${esc(x.name)}" />
+        </div>
+      </li>`).join("")}</ul>` : ""}
+    <div class="qa"><input id="addPart" placeholder="Add a part, e.g. coolant, drain plug gasket" aria-label="Add a part" /><button id="addPartBtn">Add</button></div>
+    <div class="totals" id="partsTotals">${t.line}</div>
+    <p class="muted">≈ prices are AI estimates for typical US stores, not live prices. Tap a store to see today's price for your car. 🔎 Compare searches many stores at once.</p>`, true);
+
+  if ($("#pricePend")) $("#pricePend").onclick = (e) => priceParts(pend, e.currentTarget);
+  const add = () => {
+    const v = $("#addPart").value.trim();
+    if (v) priceParts([v], $("#addPartBtn"));
+  };
+  $("#addPartBtn").onclick = add;
+  $("#addPart").onkeydown = (e) => e.key === "Enter" && add();
+  const find = (id) => parts.find((x) => x.id === id);
+  const refreshTotals = () => {
+    const t2 = partsTotals();
+    $("#partsMeta").textContent = t2.meta;
+    $("#partsTotals").innerHTML = t2.line;
+  };
+  el.querySelectorAll("[data-paid]").forEach((n) => (n.oninput = () => {
+    const v = parseFloat(n.value.replace(/[^\d.]/g, ""));
+    find(n.dataset.paid).paid = Number.isFinite(v) ? v : null;
+    save();
+    refreshTotals();
+  }));
+  el.querySelectorAll("[data-where]").forEach((n) => (n.oninput = () => { find(n.dataset.where).where = n.value; save(); }));
+  el.querySelectorAll("[data-rm]").forEach((b) => (b.onclick = () => {
+    const x = find(b.dataset.rm);
+    if (x.paid != null && !confirm(`Remove ${x.name}? You entered what you paid for it.`)) return;
+    state.parts = parts.filter((y) => y !== x);
+    state.partsSeen = [...(state.partsSeen || []), x.name];
+    save();
+    renderParts();
+  }));
+}
+
 /* ---------------- photo storage (IndexedDB – much bigger than localStorage) ---------------- */
 const photos = {}; // in-memory cache: key -> dataURL
 const db = new Promise((res, rej) => {
@@ -499,6 +623,7 @@ async function getBreakdown(video, btn) {
     save();
     secOpen.breakdown = true;
     renderVideos();
+    renderParts();
     renderBreakdown();
     ($(".banner") || $("#breakdown")).scrollIntoView({ behavior: "smooth", block: "center" });
     if ($(".banner")) toast("Steps ready ✔ – now click “Make step photos” to get the screenshots", 6000);
@@ -584,6 +709,7 @@ async function removeVideo(id) {
   if (state.active === id) state.active = null;
   save();
   renderVideos();
+  renderParts();
   renderBreakdown();
 }
 
@@ -751,7 +877,7 @@ const LIB_PAGE = 5;
 const jobKind = (p) => (p.snapshot?.diagnosis ? "🩺 Diagnosed" : "🔧 Replace");
 const jobText = (p) => {
   const s = p.snapshot || {};
-  return [p.title, p.notes, s.part, s.symptoms, carLabel(s.car), carName(s.car), s.problem?.name, ...(s.diagnosis?.problems || []).map((x) => x.name)].filter(Boolean).join(" ").toLowerCase();
+  return [p.title, p.notes, s.part, s.symptoms, ...(s.parts || []).map((x) => x.name), carLabel(s.car), carName(s.car), s.problem?.name, ...(s.diagnosis?.problems || []).map((x) => x.name)].filter(Boolean).join(" ").toLowerCase();
 };
 const libScope = () => {
   const all = state.library || [];
@@ -818,6 +944,7 @@ function renderLibList() {
     const vids = Object.keys(s.breakdowns || {});
     const cur = p.id === state.currentId;
     const cost = s.problem?.parts_cost || s.problem?.shop_cost;
+    const paid = paidTotal(s.parts);
     const thumb = vids.length ? `<img src="${photos[shotKey(vids[0], 0)] || `https://i.ytimg.com/vi/${vids[0]}/mqdefault.jpg`}" alt="" loading="lazy">` : `<span>${s.diagnosis ? "🩺" : "🔧"}</span>`;
     return `
       <li class="job ${cur ? "on" : ""} ${p.status}">
@@ -830,7 +957,7 @@ function renderLibList() {
               <span class="tag">${jobKind(p)}</span>
               ${showCar ? `<span class="tag">🚗 ${esc(carLabel(s.car))}</span>` : ""}
             </div>
-            <div class="muted">${p.status === "fixed" ? `Fixed ${ago(p.fixedAt)}` : `Last worked on ${ago(p.updated || p.created)}`} · ${vids.length} video${vids.length === 1 ? "" : "s"}${cost ? ` · ${[s.problem.parts_cost && `<span class="nw">🔩 Parts ${esc(s.problem.parts_cost)}</span>`, s.problem.shop_cost && `<span class="nw">🏪 Shop ${esc(s.problem.shop_cost)}</span>`].filter(Boolean).join(" · ")}` : ""}</div>
+            <div class="muted">${p.status === "fixed" ? `Fixed ${ago(p.fixedAt)}` : `Last worked on ${ago(p.updated || p.created)}`} · ${vids.length} video${vids.length === 1 ? "" : "s"}${cost ? ` · ${[s.problem.parts_cost && `<span class="nw">🔩 Parts ${esc(s.problem.parts_cost)}</span>`, s.problem.shop_cost && `<span class="nw">🏪 Shop ${esc(s.problem.shop_cost)}</span>`].filter(Boolean).join(" · ")}` : ""}${paid ? ` · <span class="nw">💵 Paid ${money(paid)}</span>` : ""}</div>
             ${p.notes ? `<div class="job-note">📝 ${esc(p.notes)}</div>` : ""}
           </div>
         </div>
@@ -921,6 +1048,8 @@ async function renderShare() {
       ${snap.symptoms ? `<p><b>Symptoms:</b> ${esc(snap.symptoms)}</p>` : ""}
       ${p.notes ? `<div class="note">📝 ${esc(p.notes)}</div>` : ""}
     </section>
+    ${snap.parts?.length ? `<section class="card"><h2>🔩 Parts</h2><ul>${snap.parts.map((x) => `<li>${esc(x.name)}${x.qty > 1 ? ` ×${x.qty}` : ""}: ${x.paid != null ? `paid <b>${money(x.paid)}</b>${x.where ? ` at ${esc(x.where)}` : ""}` : `<span class="muted">about ${esc(range(x))}</span>`}</li>`).join("")}</ul>
+      ${paidTotal(snap.parts) ? `<b>Total paid: ${money(paidTotal(snap.parts))}</b>` : ""}</section>` : ""}
     ${saved.length ? `<section class="card"><h2>⭐ Key photos</h2><div class="saved-grid">${saved.map((x) => { keys.push("saved:" + x.id); return `
       <div class="saved-item" data-sk="saved:${x.id}"><div class="shot" data-key="saved:${x.id}">${shotHtml(x.vid, x.step, 0, photos["saved:" + x.id])}</div>
       <b>${x.stepNo}. ${esc(x.step.title)}</b>${x.note ? `<div class="note">📝 ${esc(x.note)}</div>` : ""}</div>`; }).join("")}</div></section>` : ""}
@@ -1186,6 +1315,7 @@ function renderAll() {
   renderProject();
   renderDiagnosis();
   renderVideos();
+  renderParts();
   renderBreakdown();
 }
 
@@ -1255,7 +1385,7 @@ document.addEventListener("visibilitychange", async () => {
     const remote = await req("GET", "/api/sync");
     if (remote.state && (remote.state.updatedAt || 0) > (state.updatedAt || 0)) {
       const activeEl = document.activeElement?.id;
-      if (activeEl === "notes" || activeEl === "symptoms") return; // don't yank the page while typing
+      if (activeEl === "notes" || activeEl === "symptoms" || document.activeElement?.closest?.("#parts")) return; // don't yank the page while typing
       for (const k of Object.keys(state)) delete state[k];
       Object.assign(state, remote.state);
       state.breakdowns ||= {};
