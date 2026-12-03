@@ -102,11 +102,30 @@ function shownVid(step) {
   return byRating(ids).find((id) => refsIn(step, id).length) || (ids.includes(pref) ? pref : ids[0]);
 }
 
+// A real screenshot for this video step? (Tiny data URLs are blank captures, so they don't count.)
+const hasShot = (vid, s) => (photos[shotKey(vid, s)] || "").length > 5000;
+
+// Small spots (frame strip, other videos) only show real screenshots: no photo -> no image at all.
+// The big spot shows a compact "No photo" card instead of a dimmed or broken picture.
 function frameHtml(vid, s, { big = false } = {}) {
   const st = vStep(vid, s) || {};
-  const img = photos[shotKey(vid, s)];
-  if (img) return `<img src="${img}" alt="" />${big ? boxHtml(st.box) : ""}`;
-  return `<img src="https://i.ytimg.com/vi/${vid}/${big ? "hqdefault" : "mqdefault"}.jpg" alt="" class="dim" /><span class="play">▶ ${fmtTime(st.t)}</span>`;
+  if (hasShot(vid, s)) return `<img src="${photos[shotKey(vid, s)]}" alt="" onerror="benchImgErr(this)" />${big ? boxHtml(st.box) : ""}`;
+  return big ? noShotHtml(vid, s) : "";
+}
+function noShotHtml(vid, s) {
+  const st = vStep(vid, s) || {};
+  return `<div class="noshot"><b>No photo for this step</b><span>▶ Play from ${fmtTime(st.t)}</span>${
+    typeof canCapture === "function" && canCapture() && !SHARE ? `<button class="chip" data-retake-in-job="${esc(vid)}:${s}">↻ Retake</button>` : ""}</div>`;
+}
+// A screenshot that fails to load: drop it from the strip / other videos; the big spot gets the "No photo" card.
+function benchImgErr(img) {
+  const fr = img.closest(".bn-fr");
+  if (fr) return fr.remove();
+  const sh = img.closest(".shot");
+  const big = sh && (sh.classList.contains("bn-photo") || sh.closest(".cmp-card"));
+  if (big) sh.innerHTML = `<div class="noshot"><b>No photo for this step</b><span>▶ Tap to play</span></div>`;
+  else if (sh) sh.remove();
+  else img.remove();
 }
 
 function benchTools(steps) {
@@ -175,7 +194,7 @@ function renderBench() {
   const otherCard = (id) => {
     const r = refsIn(step, id)[0];
     return r
-      ? `<button class="bn-other" data-use="${id}" title="Use Video ${vNum(id)} for this step"><div class="shot">${frameHtml(id, r.s)}</div><span>V${vNum(id)} · ${fmtTime(vStep(id, r.s)?.t)}${rateBadge(id) ? `<br><span class="rated">${rateBadge(id)}</span>` : ""}</span></button>`
+      ? `<button class="bn-other" data-use="${id}" title="Use Video ${vNum(id)} for this step">${hasShot(id, r.s) ? `<div class="shot">${frameHtml(id, r.s)}</div>` : ""}<span>V${vNum(id)} · ${hasShot(id, r.s) ? "" : "▶ "}${fmtTime(vStep(id, r.s)?.t)}${rateBadge(id) ? `<br><span class="rated">${rateBadge(id)}</span>` : ""}</span></button>`
       : `<div class="bn-other none"><span>V${vNum(id)} · not in this video${vTitle(id).stage ? `<br><span class="muted">${esc(vTitle(id).stage)}</span>` : ""}</span></div>`;
   };
 
@@ -200,8 +219,8 @@ function renderBench() {
           ${SHARE ? "" : `<button class="bn-rate" data-bn="rate" aria-label="Rate Video ${vNum(vid)}">${!rateOf(vid).video && !rateOf(vid).shots ? `${isFav(vid) ? "♥ " : ""}☆ Rate` : rateBadge(vid)}</button>`}</div>
         <div class="bn-strip">
           <button data-flip="-1" aria-label="Previous frame" ${f <= 0 ? "disabled" : ""}>‹</button>
-          <div class="bn-frames">${state.breakdowns[vid].data.steps.map((s, k) =>
-            `<button class="bn-fr${k === f ? " on" : ""}${own.some((r) => r.s === k) ? " mine" : ""}" data-frame="${k}" aria-label="Frame at ${fmtTime(s.t)}">${frameHtml(vid, k)}</button>`).join("")}</div>
+          <div class="bn-frames">${state.breakdowns[vid].data.steps.map((s, k) => !hasShot(vid, k) ? "" :
+            `<button class="bn-fr${k === f ? " on" : ""}${own.some((r) => r.s === k) ? " mine" : ""}" data-frame="${k}" aria-label="Frame at ${fmtTime(s.t)}">${frameHtml(vid, k)}</button>`).join("") || `<span class="muted bn-nofr">Video step ${f + 1} of ${nFrames} · no screenshots yet</span>`}</div>
           <button data-flip="1" aria-label="Next frame" ${f >= nFrames - 1 ? "disabled" : ""}>›</button>
         </div>
         <h2 class="bn-h">${i + 1} · ${esc(step.title)}</h2>
@@ -213,7 +232,7 @@ function renderBench() {
           <div class="row"><b class="grow">Same step, other videos</b>${synced ? `<button class="quiet" data-bn="compare">Compare ›</button>` : ""}</div>
           ${synced ? `<div class="bn-other-row">${others.map(otherCard).join("")}</div>` : syncCard()}</div>` : ""}
         <div class="bn-nav">
-          <button class="big" data-go-step="${i - 1}" ${i === 0 ? "disabled" : ""}>‹ Step ${i}</button>
+          <button class="big" data-go-step="${i - 1}" ${i === 0 ? "disabled" : ""}>${i === 0 ? "‹ Back" : `‹ Step ${i}`}</button>
           ${last ? `<button class="primary big" data-bn="finish">✓ Finish job</button>` : `<button class="primary big" data-next>Step ${i + 2} ›</button>`}
         </div>
       </section>
@@ -248,6 +267,13 @@ function wireBench(el, steps, ctx = {}) {
   el.querySelectorAll("[data-go-step]").forEach((n) => (n.onclick = () => goStep(+n.dataset.goStep)));
   el.querySelectorAll("[data-next]").forEach((n) => (n.onclick = () => { markDone(i); goStep(i + 1); }));
   el.querySelectorAll("[data-flip]").forEach((n) => (n.onclick = () => flip(+n.dataset.flip)));
+  // "↻ Retake" on a missing photo: open that video in the Job view at this step, where ↻ Retake takes it.
+  el.querySelectorAll("[data-retake-in-job]").forEach((n) => (n.onclick = (e) => {
+    e.stopPropagation();
+    const [rv, rs] = n.dataset.retakeInJob.split(":");
+    state.active = rv; save(); go("job");
+    setTimeout(() => document.getElementById(`step-${rs}`)?.scrollIntoView({ block: "center" }), 150);
+  }));
   el.querySelectorAll("[data-frame]").forEach((n) => (n.onclick = () => { benchFrame = +n.dataset.frame; renderBench(); }));
   el.querySelectorAll("[data-use]").forEach((n) => (n.onclick = () => use(n.dataset.use)));
 
