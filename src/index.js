@@ -364,6 +364,7 @@ Return ONLY JSON:
 {"steps":[{"title":"short job step title","detail":"what to do, 1-2 sentences, combining the videos","tools":["tools/socket sizes for this step"],"refs":[{"v":video number,"s":step number in that video,"tip":"max 8 words: what this video adds for this step, e.g. 'breaker bar makes it easier'"}]}]}
 Rules:
 - Order job steps in the order the owner does the work on THIS car.
+- These videos mostly show the SAME job, so most job steps should have refs from most videos. Go through every video's list and place every step that shows real work.
 - refs list every video step that shows this job step. Each video step belongs to at most ONE job step. One job step may take several steps from the same video.
 - A step only one video shows is still a job step if it is real work. Drop intros, talking, sponsor bits and end screens.
 - Never invent a step no video shows: every job step needs at least one ref.
@@ -372,11 +373,13 @@ Rules:
     { role: "user", content: `Vehicle: ${carString(car)}\nJob: ${clip(job, 200)}\n\n${listing}` },
   ], { maxTokens: 6000 });
 
+  // Numbers can come back as "2", "Video 2" or "V2": take the digits.
+  const num = (x) => Number(String(x ?? "").match(/\d+/)?.[0] ?? NaN);
   const used = new Set();
   const steps = (Array.isArray(out.steps) ? out.steps : [])
     .map((st) => {
       const refs = (Array.isArray(st?.refs) ? st.refs : [])
-        .map((r) => ({ vi: Math.round(Number(r?.v)) - 1, si: Math.round(Number(r?.s)) - 1, tip: clip(r?.tip, 80) }))
+        .map((r) => ({ vi: num(r?.v ?? r?.video) - 1, si: num(r?.s ?? r?.step) - 1, tip: clip(r?.tip, 80) }))
         .filter(({ vi, si }) => videos[vi] && si >= 0 && si < Math.min(40, videos[vi].steps.length))
         .filter(({ vi, si }) => !used.has(`${vi}:${si}`) && used.add(`${vi}:${si}`))
         .map(({ vi, si, tip }) => ({ vid: videos[vi].id, s: si, tip }));
@@ -389,6 +392,36 @@ Rules:
     })
     .filter((st) => st.title && st.refs.length);
   if (!steps.length) throw new Error("Couldn't match the videos' steps – try again");
+
+  // Second look: one pass tends to leave many of the other videos' steps out. Ask once where each
+  // leftover step goes (or that it fits none), so "Same step, other videos" isn't mostly "not shown".
+  const left = videos.flatMap((v, vi) => v.steps.slice(0, 40).map((st, si) => ({ vi, si, st })).filter(({ vi, si }) => !used.has(`${vi}:${si}`)));
+  if (left.length) {
+    try {
+      const more = await llm(env, [
+        {
+          role: "system",
+          content: `A repair job has a numbered list of job steps. Some steps from the repair videos were not placed yet. For each one, give the job step it shows the same work as, or 0 if it shows none of them (intro, talking, a different job).
+Return ONLY JSON: {"place":[{"v":video number,"s":step number,"j":job step number or 0}]}`,
+        },
+        {
+          role: "user",
+          content: `Vehicle: ${carString(car)}\nJob: ${clip(job, 200)}\n\nJob steps:\n${steps.map((st, k) => `${k + 1}. ${st.title} – ${st.detail}`).join("\n")}\n\nNot placed yet:\n${left
+            .slice(0, 120).map(({ vi, si, st }) => `Video ${vi + 1} step ${si + 1}: ${clip(st.title, 100)} – ${clip(st.detail, 160)}`).join("\n")}`,
+        },
+      ], { maxTokens: 4000 });
+      const ok = new Set(left.map(({ vi, si }) => `${vi}:${si}`));
+      for (const p of Array.isArray(more.place) ? more.place : []) {
+        const vi = num(p?.v) - 1, si = num(p?.s) - 1, j = num(p?.j) - 1;
+        const k = `${vi}:${si}`;
+        if (!ok.has(k) || used.has(k) || !steps[j]) continue;
+        used.add(k);
+        steps[j].refs.push({ vid: videos[vi].id, s: si, tip: "" });
+      }
+      const order = (r) => videos.findIndex((v) => v.id === r.vid) * 1000 + r.s;
+      steps.forEach((st) => st.refs.sort((a, b) => order(a) - order(b)));
+    } catch {} // the first pass still stands
+  }
   return { steps };
 }
 
