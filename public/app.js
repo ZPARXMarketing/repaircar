@@ -1589,9 +1589,10 @@ async function cloudShots(vid, { btn = null, only = null } = {}) {
     const cut = (f) => {
       const im = sheets[f.sheet];
       if (!im) return null;
+      const w = f.w || sb.w, h = f.h || sb.h;
       const c = document.createElement("canvas");
-      c.width = sb.w; c.height = sb.h;
-      c.getContext("2d").drawImage(im, f.col * sb.w, f.row * sb.h, sb.w, sb.h, 0, 0, sb.w, sb.h);
+      c.width = w; c.height = h;
+      c.getContext("2d").drawImage(im, f.col * w, f.row * h, w, h, 0, 0, w, h);
       return isBlank(c) ? null : { at: f.at, full: c.toDataURL("image/jpeg", 0.92), small: c.toDataURL("image/jpeg", 0.85) };
     };
     const jobs = todo.map((i, n) => {
@@ -1606,11 +1607,15 @@ async function cloudShots(vid, { btn = null, only = null } = {}) {
       if (!top.length) continue;
       const r = await pick;
       let img = null;
-      if (r?.best && top[r.best - 1]) { img = top[r.best - 1].full; s.box = r.box; }
+      if (r?.best && top[r.best - 1]) {
+        img = top[r.best - 1].full; s.box = r.box;
+        // YouTube's 3 thumbnails (no preview frames): not at the step's exact time
+        if (sb.approx) { s.unsure = true; delete s.box; unclear++; }
+      }
       else {
         // AI unsure (or unavailable): keep the frame at the step's time anyway; ↻ Retake tries again
-        img = top[Math.floor(top.length / 2)].full;
-        if (r) { s.unsure = true; delete s.box; unclear++; }
+        img = top[sb.approx ? 0 : Math.floor(top.length / 2)].full;
+        if (r || sb.approx) { s.unsure = true; delete s.box; unclear++; }
       }
       if (img) { await shotPut(key, img, only?.length !== 1); made++; }
       // no clear view: keep whatever photo the step already has (it may be the only good copy)
@@ -1618,7 +1623,8 @@ async function cloudShots(vid, { btn = null, only = null } = {}) {
     save();
     delete capFail[vid];
     if (!made && !unclear) throw new Error("YouTube sent no usable frames for this video");
-    toast(`${made} screenshot${made === 1 ? "" : "s"} saved ✔${unclear ? ` – ${unclear} may be unclear; tap ↻ Retake on one to try again` : ""}`, 6000);
+    if (sb.approx) toast(`YouTube didn't share this video's preview frames, so ${unclear} step${unclear === 1 ? "" : "s"} got the closest of its 3 thumbnails (marked "may be unclear"). 🖥 Sharper takes exact ones on a computer.`, 9000);
+    else toast(`${made} screenshot${made === 1 ? "" : "s"} saved ✔${unclear ? ` – ${unclear} may be unclear; tap ↻ Retake on one to try again` : ""}`, 6000);
    } catch (e) {
     capFail[vid] = e.message;
     throw e;

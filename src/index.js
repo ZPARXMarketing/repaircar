@@ -804,23 +804,48 @@ const YT_HEADERS = {
   cookie: "CONSENT=YES+cb; SOCS=CAI",
 };
 
+// YouTube often refuses Cloudflare's servers ("confirm you're not a bot"), mostly on the watch page and the
+// WEB client, so we try several of YouTube's own player clients before giving up.
+const YT_CLIENTS = [
+  { name: "WEB", version: "2.20241126.01.00" },
+  { name: "WEB_EMBEDDED_PLAYER", version: "1.20241201.00.00", embed: true },
+  { name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER", version: "2.0", embed: true },
+  { name: "MWEB", version: "2.20241202.07.00" },
+  { name: "ANDROID_VR", version: "1.60.19", extra: { androidSdkVersion: 32, osName: "Android", osVersion: "12L" },
+    ua: "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip" },
+  { name: "IOS", version: "20.10.4", extra: { deviceMake: "Apple", deviceModel: "iPhone16,2", osName: "iPhone", osVersion: "18.3.2.22D82" },
+    ua: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)" },
+];
+
 async function storyboardSpec(id) {
+  const why = [];
   // 1) the watch page
   try {
     const html = await (await fetch(`https://www.youtube.com/watch?v=${id}&hl=en`, { headers: YT_HEADERS })).text();
     const m = html.match(/"playerStoryboardSpecRenderer":\{"spec":"((?:[^"\\]|\\.)*)"/);
     if (m) return JSON.parse(`"${m[1]}"`);
-  } catch {}
-  // 2) YouTube's own player API
-  const r = await fetch("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", {
-    method: "POST",
-    headers: { ...YT_HEADERS, "content-type": "application/json" },
-    body: JSON.stringify({ videoId: id, context: { client: { clientName: "WEB", clientVersion: "2.20241126.01.00", hl: "en" } } }),
-  });
-  const j = await r.json().catch(() => ({}));
-  const spec = j?.storyboards?.playerStoryboardSpecRenderer?.spec;
-  if (!spec) throw new Error("YouTube didn't share this video's preview frames");
-  return spec;
+    why.push("page:" + ((html.match(/"playabilityStatus":\{"status":"(\w+)"/) || [])[1] || "no-spec"));
+  } catch (e) { why.push("page:" + e.message); }
+  // 2) YouTube's own player API, as each kind of player
+  for (const c of YT_CLIENTS) {
+    try {
+      const body = { videoId: id, context: { client: { clientName: c.name, clientVersion: c.version, hl: "en", gl: "US", ...(c.extra || {}) } } };
+      if (c.embed) body.context.thirdParty = { embedUrl: "https://www.google.com/" };
+      const r = await fetch("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", {
+        method: "POST",
+        headers: { ...YT_HEADERS, ...(c.ua ? { "user-agent": c.ua } : {}), "content-type": "application/json", origin: "https://www.youtube.com" },
+        body: JSON.stringify(body),
+      });
+      const j = await r.json().catch(() => ({}));
+      const spec = j?.storyboards?.playerStoryboardSpecRenderer?.spec;
+      if (spec) return spec;
+      why.push(`${c.name}:${r.status}/${j?.playabilityStatus?.status || "no-spec"}`);
+    } catch (e) { why.push(`${c.name}:${e.message}`); }
+  }
+  console.log("storyboard spec missing", id, why.join(" "));
+  const err = new Error("YouTube didn't share this video's preview frames");
+  err.why = why;
+  throw err;
 }
 
 function parseSpec(spec) {
@@ -849,7 +874,9 @@ function b64(buf) {
 async function storyboard({ video, times } = {}) {
   if (!/^[\w-]{11}$/.test(video || "")) throw new Error("Bad video id");
   if (!Array.isArray(times) || !times.length || times.length > 60) throw new Error("Send 1-60 times");
-  const sb = parseSpec(await storyboardSpec(video));
+  let sb;
+  try { sb = parseSpec(await storyboardSpec(video)); }
+  catch (e) { return await thumbFrames(video, times, e); }
   const per = sb.cols * sb.rows;
   const sec = sb.interval / 1000;
   // up to 3 candidate frames per time: just before, at, just after
@@ -869,4 +896,30 @@ async function storyboard({ video, times } = {}) {
   }));
   if (!Object.keys(sheets).length) throw new Error("Couldn't download the preview frames");
   return { w: sb.w, h: sb.h, interval: sb.interval, frames, sheets };
+}
+
+// Fallback when YouTube won't give us the storyboard: its 3 automatic thumbnails, real frames from about
+// 1/4, 1/2 and 3/4 of the way through. Not at each step's exact time, so the app marks them "may be unclear"
+// and the AI still picks the one that shows the step best.
+async function thumbFrames(video, times, cause) {
+  const len = (await videoMeta(video)).lengthSeconds;
+  const sheets = {};
+  await Promise.all([1, 2, 3].map(async (n) => {
+    for (const name of [`maxres${n}`, `hq${n}`]) {
+      const r = await fetch(`https://i.ytimg.com/vi/${video}/${name}.jpg`, { headers: { "user-agent": YT_HEADERS["user-agent"] } }).catch(() => null);
+      if (r?.ok && (r.headers.get("content-type") || "").startsWith("image/")) {
+        sheets[n] = { src: "data:image/jpeg;base64," + b64(await r.arrayBuffer()), big: name.startsWith("maxres") };
+        return;
+      }
+    }
+  }));
+  const have = Object.keys(sheets).map(Number).sort();
+  if (!have.length) throw cause;
+  const big = have.every((n) => sheets[n].big);
+  const at = (n) => (len ? +((len * n) / 4).toFixed(1) : 0);
+  const frames = times.map((t) => [...have].sort((a, b) => Math.abs(at(a) - t) - Math.abs(at(b) - t))
+    .map((n) => ({ sheet: n, col: 0, row: 0, at: at(n), w: sheets[n].big ? 1280 : 480, h: sheets[n].big ? 720 : 360 })));
+  const out = {};
+  for (const n of have) out[n] = sheets[n].src;
+  return { w: big ? 1280 : 480, h: big ? 720 : 360, interval: 0, frames, sheets: out, approx: true };
 }
