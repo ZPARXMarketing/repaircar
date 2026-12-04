@@ -282,8 +282,8 @@ function renderBench() {
   const readMore = unread.length ? `<div class="bn-sync"><span class="muted">${unread.length} more video${unread.length === 1 ? "" : "s"} in this job ${unread.length === 1 ? "has" : "have"} no steps yet, so ${unread.length === 1 ? "it isn't" : "they aren't"} compared.</span>
     <button data-bn="readmore">📋 Read ${unread.length === 1 ? "its" : "their"} steps</button></div>` : "";
   // Every screenshot of this job step, from every video that shows it (current video first).
-  const views = [vid, ...othersAll].flatMap((id) => refsIn(step, id).filter((r) => hasShot(id, r.s) || extraKeys(id, vStep(id, r.s), r.s).some((x) => photos[x])).map((r) => [id, r.s]));
-  const nViews = views.reduce((n, [id, k]) => n + (hasShot(id, k) ? 1 : 0) + extraKeys(id, vStep(id, k), k).filter((x) => photos[x]).length, 0);
+  const views = [vid, ...othersAll].flatMap((id) => refsIn(step, id).filter((r) => orderedPhotos(id, vStep(id, r.s), r.s).length).map((r) => [id, r.s]));
+  const nViews = views.reduce((n, [id, k]) => n + orderedPhotos(id, vStep(id, k), k).length, 0);
   const vcount = (st) => ids.filter((id) => refsIn(st, id).length).length;
   const countTxt = (st) => (synced ? `<span class="muted nw">${vcount(st)} video${vcount(st) === 1 ? "" : "s"}</span>` : "");
 
@@ -322,14 +322,15 @@ function renderBench() {
       <section class="bn-main">
         <div class="bn-tabs" role="tablist" aria-label="Videos">${ids.map((id) => `<button role="tab" data-use="${id}" aria-selected="${id === vid}">${isFav(id) ? "♥ " : ""}Video ${vNum(id)}${synced && !refsIn(step, id).length ? " —" : ""}</button>`).join("")}</div>
         <div class="bn-photo shot" data-bn="play" role="button" tabindex="0" aria-label="Play the video from here">${frameHtml(vid, f, { big: true })}</div>
-        ${(() => { const xs = extraKeys(vid, fs, f).filter((k) => photos[k]); return xs.length ? `<div class="bn-extra" aria-label="More photos of this step">${xs.map((k) => `<button class="bn-fr" data-xpk="${k}" aria-label="Your photo">${`<img src="${photos[k]}" alt="" />`}</button>`).join("")}<span class="muted">📷 +${xs.length} of yours</span></div>` : ""; })()}
+        ${(() => { const all = orderedPhotos(vid, fs, f); return all.length > 1 ? `<div class="bn-extra" aria-label="All photos of this video step, in video order">${all.map((x) => `<button class="bn-fr${x.main ? " on" : ""}" ${x.main ? `data-bn="play"` : `data-xpk="${x.key}"`} aria-label="Photo at ${fmtTime(x.t)}"><img src="${photos[x.key]}" alt="" /><span class="vtag">${fmtTime(x.t)}</span></button>`).join("")}<span class="muted">📷 ${all.length}</span></div>` : ""; })()}
         <div class="bn-cap row"><span class="muted grow">${isFav(vid) ? "♥ " : ""}Video ${vNum(vid)} · ${esc(v.channel || v.title || "")} · ${fmtTime(fs.t)}${inStep ? "" : ` · <b>video step ${f + 1}: ${esc(fs.title)}</b>`} · tap to play</span>
           ${SHARE ? "" : `<button class="bn-reshoot" data-reshoot="${esc(vid)}:${f}" aria-label="Try this screenshot again">↻ Retake</button>`}
           ${SHARE ? "" : `<button class="bn-reshoot" data-reshoot="${esc(vid)}" aria-label="Take Video ${vNum(vid)}'s screenshots again">↻ All</button>`}
           ${SHARE ? "" : `<button class="bn-rate" data-bn="rate" aria-label="Rate Video ${vNum(vid)}">${!rateOf(vid).video && !rateOf(vid).shots ? `${isFav(vid) ? "♥ " : ""}☆ Rate` : rateBadge(vid)}</button>`}</div>
         ${synced && nViews > 1 ? `<div class="bn-views" aria-label="Every photo of this step"><span class="muted">${nViews} photos of this step</span>
-          <div class="bn-frames">${views.map(([id, k]) => `${hasShot(id, k) ? `<button class="bn-fr mine${id === vid && k === f ? " on" : ""}" data-view="${id}:${k}" aria-label="Video ${vNum(id)} at ${fmtTime(vStep(id, k)?.t)}">${frameHtml(id, k)}<span class="vtag">V${vNum(id)}</span></button>` : ""}${
-            extraKeys(id, vStep(id, k), k).filter((x) => photos[x]).map((x) => `<button class="bn-fr mine" data-xview="${id}:${k}:${x}" aria-label="Your photo, Video ${vNum(id)}"><img src="${photos[x]}" alt="" /><span class="vtag">V${vNum(id)}📷</span></button>`).join("")}`).join("")}</div></div>` : ""}
+          <div class="bn-frames">${views.map(([id, k]) => orderedPhotos(id, vStep(id, k), k).map((x) => x.main
+            ? `<button class="bn-fr mine${id === vid && k === f ? " on" : ""}" data-view="${id}:${k}" aria-label="Video ${vNum(id)} at ${fmtTime(x.t)}">${frameHtml(id, k)}<span class="vtag">V${vNum(id)}</span></button>`
+            : `<button class="bn-fr mine" data-xview="${id}:${k}:${x.key}" aria-label="Your photo, Video ${vNum(id)} at ${fmtTime(x.t)}"><img src="${photos[x.key]}" alt="" /><span class="vtag">V${vNum(id)}📷</span></button>`).join("")).join("")}</div></div>` : ""}
         <div class="bn-strip">
           <button data-flip="-1" aria-label="Previous frame" ${f <= 0 ? "disabled" : ""}>‹</button>
           <div class="bn-frames">${state.breakdowns[vid].data.steps.map((s, k) => !hasShot(vid, k) ? "" :

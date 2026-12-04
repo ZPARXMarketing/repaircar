@@ -743,6 +743,16 @@ const shotKey = (vid, i) => keyOf(vid, state.breakdowns?.[vid]?.data?.steps?.[i]
 const extraKey = (vid, i, id) => `${shotKey(vid, i)}:x${id}`;
 const extraKeys = (vid, s, i) => (s?.extra || []).map((id) => `${keyOf(vid, s, i)}:x${id}`);
 const stepKeys = (vid, s, i) => [keyOf(vid, s, i), ...extraKeys(vid, s, i)];
+// Every photo of a step remembers where in the video it was taken (main: s.mt, extras: s.xt[id];
+// older photos: the step's start). A step's photos always show in video order, earliest first.
+const photoT = (s, id = null) => +(id == null ? s?.mt : s?.xt?.[id]) || +s?.t || 0;
+function orderedPhotos(vid, s, i) {
+  const main = keyOf(vid, s, i);
+  return [{ key: main, id: null, t: photoT(s), main: true }, ...(s?.extra || []).map((id) => ({ key: `${main}:x${id}`, id, t: photoT(s, id), main: false }))]
+    .filter((x) => photos[x.key] && (!x.main || goodShot(x.key)))
+    .map((x, n) => ({ ...x, n }))
+    .sort((a, b) => a.t - b.t || a.n - b.n);
+}
 const stepsKeys = (vid, steps) => (steps || []).flatMap((s, i) => stepKeys(vid, s, i));
 // Ask the browser not to clear stored photos when space is short (iPad Safari can otherwise).
 try { navigator.storage?.persist?.(); } catch {}
@@ -1054,10 +1064,9 @@ function shotHtml(vid, s, i, img) {
   const own = img === undefined;
   if (own) img = photos[keyOf(vid, s, i)];
   const main = img ? `<img src="${img}" alt="" />${boxHtml(s.box)}${s.unsure ? `<span class="unsure" title="The AI wasn't sure this shows the part. ↻ Retake tries again.">may be unclear</span>` : ""}` : "";
-  const extra = own ? extraKeys(vid, s, i).filter((k) => photos[k]) : [];
-  if (extra.length) {
-    const n = extra.length + (img ? 1 : 0);
-    return `<div class="shot-strip">${img ? `<div class="ss-item">${main}</div>` : ""}${extra.map((k) => `<div class="ss-item"><img src="${photos[k]}" alt="" data-pk="${k}" /></div>`).join("")}</div><span class="ss-count">📷 ${n} · swipe ↔</span>`;
+  const all = own ? orderedPhotos(vid, s, i) : [];
+  if (all.length > 1 || (all.length === 1 && !all[0].main)) {
+    return `<div class="shot-strip">${all.map((x) => x.main ? `<div class="ss-item">${main}</div>` : `<div class="ss-item"><img src="${photos[x.key]}" alt="" data-pk="${x.key}" /></div>`).join("")}</div><span class="ss-count">📷 ${all.length} · swipe ↔</span>`;
   }
   if (img) return main;
   const desktop = !/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
@@ -1065,8 +1074,14 @@ function shotHtml(vid, s, i, img) {
 }
 
 // Plays from just before the frame and keeps going (pause/scrub with YouTube's own controls).
+// enablejsapi: the embed reports its time, so a 📸 Snap in the pop-out knows where in the video it is.
 const clipHtml = (vid, t) =>
-  `<iframe src="https://www.youtube.com/embed/${vid}?start=${Math.max(0, Math.floor(t) - 1)}&autoplay=1&rel=0&playsinline=1" allow="autoplay; encrypted-media; fullscreen" allowfullscreen></iframe>`;
+  `<iframe src="https://www.youtube.com/embed/${vid}?start=${Math.max(0, Math.floor(t) - 1)}&autoplay=1&rel=0&playsinline=1&enablejsapi=1&origin=${encodeURIComponent(location.origin)}" allow="autoplay; encrypted-media; fullscreen" allowfullscreen onload="this.contentWindow.postMessage(JSON.stringify({event:'listening',id:'clip'}),'*')"></iframe>`;
+let clipTime = null; // seconds into the pop-out clip, from the embed's messages
+addEventListener("message", (e) => {
+  if (!/(^|\.)youtube(-nocookie)?\.com$/.test(new URL(e.origin || "http://x").hostname)) return;
+  try { const d = typeof e.data === "string" ? JSON.parse(e.data) : e.data; const ct = d?.info?.currentTime; if (Number.isFinite(ct)) clipTime = ct; } catch {}
+});
 
 // Full-screen viewer. item = {vid, s, img, label, note}; actions = extra buttons html; onAction(e) handles them.
 function viewer(item, { nav, actions = "", onAction } = {}) {
@@ -1112,11 +1127,14 @@ function stepViewer(vid, i, { pk = null, label = null, nav = null } = {}) {
   const extra = pk && photos[pk];
   const img = extra || photos[shotKey(vid, i)];
   const can = !SHARE && canCapture();
+  const all = orderedPhotos(vid, s, i), pos = all.findIndex((x) => (extra ? x.key === pk : x.main));
+  const photoNav = all.length > 1 && pos >= 0 ? `<button data-ph="-1" ${pos ? "" : "disabled"}>◀ Photo</button><span class="muted">${pos + 1} of ${all.length}</span><button data-ph="1" ${pos < all.length - 1 ? "" : "disabled"}>Photo ▶</button>` : "";
   viewer({ vid, s: extra ? { ...s, box: null } : s, img, label: label || `${i + 1}. ${s.title}` }, {
     nav,
-    actions: `${can ? `<button data-lbsnap title="Play the clip here, then snap the frame you want">📸 Snap</button>` : ""}<button data-star>⭐ Save</button>${img && !SHARE ? `<button data-rmx>🗑 Remove this photo</button>` : ""}`,
+    actions: `${photoNav}${can ? `<button data-lbsnap title="Play the clip here, then snap the frame you want">📸 Snap</button>` : ""}<button data-star>⭐ Save</button>${img && !SHARE ? `<button data-rmx>🗑 Remove this photo</button>` : ""}`,
     onAction: async (e) => {
       const d = e.target.dataset;
+      if (d.ph) { const x = all[pos + +d.ph]; if (x) stepViewer(vid, i, { pk: x.main ? null : x.key, label, nav }); return; }
       if (d.star !== undefined) saveStep(vid, i, extra || undefined);
       if (d.rmx !== undefined) removePhoto(vid, i, extra ? pk : null);
       if (d.lbsnap !== undefined) {
@@ -1164,7 +1182,7 @@ async function addStep(vid, at, { t = null, img = null, quiet = false } = {}) {
   if (!b) return;
   if (t == null) t = vid === state.active && playerReady ? Math.floor(player.getCurrentTime()) : at != null && at > 0 ? (+b.steps[at - 1]?.t || 0) + 1 : 0;
   if (at == null) at = stepSlot(b.steps || [], t);
-  const s = { t, title: "", detail: "", custom: true, pid: newPid() };
+  const s = { t, title: "", detail: "", custom: true, pid: newPid(), ...(img ? { mt: t } : {}) };
   editSteps(vid, `step ${at + 1} added`, (steps) => {
     const map = steps.map((_, k) => (k >= at ? k + 1 : k));
     steps.splice(at, 0, s);
@@ -1252,6 +1270,7 @@ async function keepAsExtra(vid, i) {
   if (!s || !goodShot(k)) return;
   const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
   (s.extra ||= []).push(id);
+  (s.xt ||= {})[id] = photoT(s);
   await photoPut(extraKey(vid, i, id), photos[k]);
 }
 // Remove one photo of a step: an extra one (pk), or the main one (pk = null). A removed main photo
@@ -1262,12 +1281,15 @@ async function removePhoto(vid, i, pk) {
   const s = state.breakdowns[vid]?.data?.steps?.[i];
   if (!s) return;
   if (pk) {
-    s.extra = (s.extra || []).filter((id) => extraKey(vid, i, id) !== pk);
+    const gone = (s.extra || []).find((id) => extraKey(vid, i, id) === pk);
+    s.extra = (s.extra || []).filter((id) => id !== gone);
+    if (s.xt) delete s.xt[gone];
     await photoDel(pk, { cloud: true });
   } else {
-    delete s.box; delete s.unsure;
-    const next = (s.extra || []).find((id) => photos[extraKey(vid, i, id)]);
+    delete s.box; delete s.unsure; delete s.mt;
+    const next = orderedPhotos(vid, s, i).find((x) => !x.main)?.id;
     if (next) {
+      if (s.xt?.[next] != null) { s.mt = s.xt[next]; delete s.xt[next]; }
       await photoPut(shotKey(vid, i), photos[extraKey(vid, i, next)]);
       await photoDel(extraKey(vid, i, next), { cloud: true });
       s.extra = s.extra.filter((id) => id !== next);
@@ -1877,7 +1899,7 @@ async function cloudShots(vid, { btn = null, only = null } = {}) {
         img = top[sb.approx ? 0 : Math.floor(top.length / 2)].full;
         if (r || sb.approx) { s.unsure = true; delete s.box; unclear++; }
       }
-      if (img) { if (only?.length === 1) await keepAsExtra(vid, i); await shotPut(key, img, only?.length !== 1); made++; }
+      if (img) { if (only?.length === 1) await keepAsExtra(vid, i); const at = top?.find((x) => x.full === img)?.at; if (await shotPut(key, img, only?.length !== 1) && Number.isFinite(at)) s.mt = +(+at).toFixed(1); made++; }
       // no clear view: keep whatever photo the step already has (it may be the only good copy)
     }
     save();
@@ -1965,7 +1987,7 @@ async function captureVideo(vid, { btn = null, only = null } = {}) {
         else if (r.best) { img = top[r.best - 1].full; s.box = r.box; if (r.ui) withUi++; }
         else { img = [...top].sort((a, b) => b.score - a.score)[0].full; s.unsure = true; delete s.box; unclear++; } // AI unsure: keep the sharpest anyway
       } else failed.push(i);
-      if (img) { if (only?.length === 1) await keepAsExtra(v.id, i); await shotPut(key, img, only?.length !== 1); made++; }
+      if (img) { if (only?.length === 1) await keepAsExtra(v.id, i); const at = jobs[i]?.top?.find((x) => x.full === img)?.at; if (await shotPut(key, img, only?.length !== 1) && Number.isFinite(at)) s.mt = +(+at).toFixed(1); made++; }
       // no new photo (unclear or the video didn't play): keep the old one
     }
     save();
@@ -2045,22 +2067,25 @@ async function snapNow(i = null, { vid = null, el = null, asNew = false } = {}) 
       // ➕📸: a new step starting now, with this frame as its photo; you type what it is
       const c0 = grabPlayerFrame(el || undefined);
       if (isBlank(c0)) return toast("That frame is black – let the video play a second and try again");
-      const now = Math.floor(player.getCurrentTime());
+      const now = Math.floor(el && clipTime != null ? clipTime : player.getCurrentTime());
       const at = stepSlot(b.steps || [], now);
       await addStep(v.id, at, { t: now, img: c0.toDataURL("image/jpeg", 0.9), quiet: true });
       return toast(`➕ New step ${at + 1} at ${fmtTime(now)} – type what it is`, 5000);
     }
     const idx = Number.isInteger(i) && b.steps?.[i] ? i : snapTarget(v.id, b.steps || [], player.getCurrentTime());
+    // where in the video this frame is: the pop-out clip's time, else the main player's
+    const at = +(el ? clipTime ?? b.steps[idx]?.t : player.getCurrentTime()) || 0;
     undoMark(`photo snapped to step ${idx + 1}`, v.id, [idx]);
     const c = grabPlayerFrame(el || undefined);
     if (isBlank(c)) return toast("That frame is black – let the video play a second and try again");
     // Adds a photo: the step's main one if it has none yet, otherwise one more in its strip.
     const s = b.steps[idx], img = c.toDataURL("image/jpeg", 0.9);
     let n = 1;
-    if (!goodShot(shotKey(v.id, idx))) await photoPut(shotKey(v.id, idx), img);
+    if (!goodShot(shotKey(v.id, idx))) { s.mt = +at.toFixed(1); await photoPut(shotKey(v.id, idx), img); }
     else {
       const id = Date.now().toString(36);
       (s.extra ||= []).push(id);
+      (s.xt ||= {})[id] = +at.toFixed(1);
       await photoPut(extraKey(v.id, idx, id), img);
       n = s.extra.length + 1;
     }
