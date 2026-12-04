@@ -10,7 +10,19 @@
 // list. The result is kept; if a video's steps are added or removed it offers "Sync again".
 // Loaded before app.js; only defines functions.
 
-let benchFrame = null; // video step index being looked at (flipping frames); null = the step's own frame
+// Where you are is kept in state.bench (saved with the job, so it syncs to your other devices):
+//   bench.fr   = {"<video>|<step>": frame}  the frame you flipped to, per video, per step
+//   bench.last = {"<video>": step}           the step you were on in each video (before syncing)
+const frKey = (vid, i) => `${vid}|${i}`;
+function benchFrameOf(vid, i) { return state.bench?.fr?.[frKey(vid, i)]; }
+function setBenchFrame(vid, i, k) {
+  const b = (state.bench ||= { i: 0, done: [] });
+  b.fr ||= {};
+  b.fr[frKey(vid, i)] = k;
+  const keys = Object.keys(b.fr);
+  if (keys.length > 300) keys.slice(0, keys.length - 300).forEach((x) => delete b.fr[x]); // keep it small
+  b.at = Date.now();
+}
 let benchSyncing = null; // promise while /api/jobsteps runs
 let benchErr = ""; // last sync error (steps fall back to one video)
 let benchErrSig = ""; // which set of videos that error was for
@@ -119,6 +131,31 @@ async function readMoreVideos(btn) {
   if (benchVideos().length > 1 && view === "bench") startSync();
 }
 
+// A matched list that came back broken (e.g. everything lumped into one or two job steps, or most of
+// the video steps left out) is replaced by matching on step names. Every video step that's still not
+// in the list is added as its own step, after the step holding that video's step before it.
+function checkJobSteps(js, ids) {
+  const ok = (r) => ids.includes(r.vid) && vStep(r.vid, r.s);
+  let steps = (js.steps || []).map((st) => ({ ...st, refs: (st.refs || []).filter(ok) })).filter((st) => st.refs.length);
+  const longest = Math.max(...ids.map((id) => state.breakdowns[id].data.steps.length));
+  let approx = js.approx;
+  if (steps.length < Math.min(longest, Math.max(3, Math.ceil(longest * 0.35)))) {
+    const local = localMatch(ids);
+    if (local) { steps = local; approx = true; }
+  }
+  for (const id of ids) {
+    const n = state.breakdowns[id].data.steps.length;
+    for (let k = 0; k < n; k++) {
+      if (steps.some((st) => st.refs.some((r) => r.vid === id && r.s === k))) continue;
+      let at = -1;
+      for (let p = k - 1; p >= 0 && at < 0; p--) at = steps.findIndex((st) => st.refs.some((r) => r.vid === id && r.s === p));
+      const vs = vStep(id, k);
+      steps.splice(at + 1, 0, { title: vs.title, detail: vs.detail, tools: [], refs: [{ vid: id, s: k, tip: "" }] });
+    }
+  }
+  return { ...js, steps, approx, checked: true };
+}
+
 // Keep your place: the step you were on (and the ones you ticked) carry over to the matched list.
 function setJobSteps(js) {
   const before = benchSteps();
@@ -130,15 +167,18 @@ function setJobSteps(js) {
   };
   const i = toNew(b.i || 0);
   b.done = [...new Set((b.done || []).map(toNew).filter((k) => k >= 0))];
-  state.jobSteps = js;
+  state.jobSteps = js = checkJobSteps(js, benchVideos());
   b.i = Math.max(0, Math.min(i >= 0 ? i : b.i || 0, js.steps.length - 1));
-  benchFrame = null;
+  b.fr = {};
   save();
 }
 
 // The list the Workbench shows: the matched job steps once synced, else the current video's own steps.
 function benchSteps() {
-  if (benchSynced()) return state.jobSteps.steps;
+  if (benchSynced()) {
+    if (!state.jobSteps.checked) { state.jobSteps = checkJobSteps(state.jobSteps, benchVideos()); save(); }
+    return state.jobSteps.steps;
+  }
   const id = soloVid();
   return id ? singleVideoSteps(id, "").steps : [];
 }
@@ -223,7 +263,8 @@ function renderBench() {
   const vid = shownVid(step);
   const own = refsIn(step, vid);
   const nFrames = state.breakdowns[vid].data.steps.length;
-  const f = benchFrame != null && benchFrame < nFrames ? benchFrame : own[0]?.s ?? 0;
+  const saved = benchFrameOf(vid, i);
+  const f = saved != null && saved < nFrames ? saved : own[0]?.s ?? 0;
   const fs = vStep(vid, f) || {};
   const inStep = own.some((r) => r.s === f);
   const v = vTitle(vid);
@@ -240,6 +281,8 @@ function renderBench() {
   const unread = jobVideosUnread();
   const readMore = unread.length ? `<div class="bn-sync"><span class="muted">${unread.length} more video${unread.length === 1 ? "" : "s"} in this job ${unread.length === 1 ? "has" : "have"} no steps yet, so ${unread.length === 1 ? "it isn't" : "they aren't"} compared.</span>
     <button data-bn="readmore">📋 Read ${unread.length === 1 ? "its" : "their"} steps</button></div>` : "";
+  // Every screenshot of this job step, from every video that shows it (current video first).
+  const views = [vid, ...othersAll].flatMap((id) => refsIn(step, id).filter((r) => hasShot(id, r.s)).map((r) => [id, r.s]));
   const vcount = (st) => ids.filter((id) => refsIn(st, id).length).length;
   const countTxt = (st) => (synced ? `<span class="muted nw">${vcount(st)} video${vcount(st) === 1 ? "" : "s"}</span>` : "");
 
@@ -281,6 +324,8 @@ function renderBench() {
         <div class="bn-cap row"><span class="muted grow">${isFav(vid) ? "♥ " : ""}Video ${vNum(vid)} · ${esc(v.channel || v.title || "")} · ${fmtTime(fs.t)}${inStep ? "" : ` · <b>video step ${f + 1}: ${esc(fs.title)}</b>`} · tap to play</span>
           ${SHARE ? "" : `<button class="bn-reshoot" data-reshoot="${esc(vid)}" aria-label="Take Video ${vNum(vid)}'s screenshots again">↻ Screenshots</button>`}
           ${SHARE ? "" : `<button class="bn-rate" data-bn="rate" aria-label="Rate Video ${vNum(vid)}">${!rateOf(vid).video && !rateOf(vid).shots ? `${isFav(vid) ? "♥ " : ""}☆ Rate` : rateBadge(vid)}</button>`}</div>
+        ${synced && views.length > 1 ? `<div class="bn-views" aria-label="Every photo of this step"><span class="muted">${views.length} views of this step</span>
+          <div class="bn-frames">${views.map(([id, k]) => `<button class="bn-fr mine${id === vid && k === f ? " on" : ""}" data-view="${id}:${k}" aria-label="Video ${vNum(id)} at ${fmtTime(vStep(id, k)?.t)}">${frameHtml(id, k)}<span class="vtag">V${vNum(id)}</span></button>`).join("")}</div></div>` : ""}
         <div class="bn-strip">
           <button data-flip="-1" aria-label="Previous frame" ${f <= 0 ? "disabled" : ""}>‹</button>
           <div class="bn-frames">${state.breakdowns[vid].data.steps.map((s, k) => !hasShot(vid, k) ? "" :
@@ -320,12 +365,22 @@ function wireBench(el, steps, ctx = {}) {
   const b = state.bench;
   const goStep = (k) => {
     if (k < 0 || k >= steps.length) return;
-    b.i = k; b.at = Date.now(); benchFrame = null;
+    b.i = k; b.at = Date.now();
+    if (!benchSynced()) (b.last ||= {})[vid] = k;
     save(); renderBench();
     el.scrollTo?.({ top: 0 }); scrollTo({ top: 0 });
   };
-  const flip = (d) => { const n = state.breakdowns[vid].data.steps.length; benchFrame = Math.max(0, Math.min(n - 1, f + d)); renderBench(); };
-  const use = (id) => { b.vid = id; b.at = Date.now(); benchFrame = null; save(); renderBench(); };
+  const frame = (k) => { setBenchFrame(vid, i, k); save(); renderBench(); };
+  const flip = (d) => { const n = state.breakdowns[vid].data.steps.length; frame(Math.max(0, Math.min(n - 1, f + d))); };
+  // Switch video. Synced: same job step, and the frame you left that video on. Before syncing each
+  // video has its own steps, so you go back to the step you were on in it.
+  const use = (id, k = null) => {
+    b.last ||= {};
+    if (!benchSynced()) { b.last[vid] = i; b.i = b.last[id] ?? b.i; }
+    b.vid = id; b.at = Date.now();
+    if (k != null) setBenchFrame(id, b.i, k);
+    save(); renderBench();
+  };
   const markDone = (k) => { b.done = [...new Set([...(b.done || []), k])]; };
 
   el.querySelectorAll("[data-step]").forEach((n) => (n.onclick = () => { closeSheet(); goStep(+n.dataset.step); }));
@@ -338,8 +393,9 @@ function wireBench(el, steps, ctx = {}) {
     const [rv, rs] = n.dataset.reshoot.split(":");
     reshoot(rv, rs === undefined || rs === "" ? null : [+rs], n);
   }));
-  el.querySelectorAll("[data-frame]").forEach((n) => (n.onclick = () => { benchFrame = +n.dataset.frame; renderBench(); }));
+  el.querySelectorAll("[data-frame]").forEach((n) => (n.onclick = () => frame(+n.dataset.frame)));
   el.querySelectorAll("[data-use]").forEach((n) => (n.onclick = () => use(n.dataset.use)));
+  el.querySelectorAll("[data-view]").forEach((n) => (n.onclick = () => { const [id, k] = n.dataset.view.split(":"); use(id, +k); }));
 
   // swipe the big photo to flip frames
   const ph = el.querySelector(".bn-photo");
@@ -379,9 +435,9 @@ function wireBench(el, steps, ctx = {}) {
           const k = +t.dataset.vstep;
           const js = steps.findIndex((st) => refsIn(st, vid).some((r) => r.s === k));
           closeSheet();
-          if (js >= 0 && js !== i) { b.i = js; b.at = Date.now(); save(); }
-          benchFrame = k;
-          renderBench();
+          if (js >= 0 && js !== i) b.i = js;
+          setBenchFrame(vid, b.i, k);
+          save(); renderBench();
         }
       });
     if (a === "status") { const it = state.library?.find((p) => p.id === state.currentId); return it && openMoveSheet(it); }
@@ -421,7 +477,7 @@ function wireBench(el, steps, ctx = {}) {
         else if (m === "resync") startSync();
         else if (m === "reshoot") { closeSheet(); reshoot(vid); }
         else if (m === "undo") { b.done = []; save(); renderBench(); }
-        else if (m.startsWith("vid:")) { b.vid = m.slice(4); b.at = Date.now(); benchFrame = null; save(); renderBench(); }
+        else if (m.startsWith("vid:")) use(m.slice(4));
       });
     }
   }));
@@ -445,7 +501,7 @@ function openCompare(steps, i) {
     }).join("")}</div>`, (e) => {
     const u = e.target.closest("[data-use]")?.dataset.use;
     const p = e.target.closest("[data-play]")?.dataset.play;
-    if (u) { state.bench.vid = u; state.bench.at = Date.now(); benchFrame = null; save(); closeSheet(); renderBench(); }
+    if (u) { state.bench.vid = u; state.bench.at = Date.now(); save(); closeSheet(); renderBench(); }
     else if (p) { const [id, k] = p.split(":"); const s = vStep(id, +k); viewer({ vid: id, s, img: photos[shotKey(id, +k)], label: `${i + 1}. ${step.title} — Video ${vNum(id)}` }); }
   });
   wireRate($("#sheet")); // the Workbench behind redraws (new order) when the sheet closes

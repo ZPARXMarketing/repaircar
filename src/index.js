@@ -30,7 +30,7 @@ export default {
       const sh = url.pathname.match(/^\/api\/shared\/([\w-]{8,40})(\/photo)?$/);
       if (sh) return syncOn ? sharedView(env, sh[1], sh[2] ? url.searchParams.get("k") : null) : json({ error: "Sharing is off" }, 404);
 
-      if (env.APP_PASSWORD && request.headers.get("x-app-password") !== env.APP_PASSWORD) {
+      if (env.APP_PASSWORD && (request.headers.get("x-app-password") || "").trim() !== String(env.APP_PASSWORD).trim()) {
         return json({ error: "Wrong or missing password" }, 401);
       }
 

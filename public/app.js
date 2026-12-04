@@ -33,7 +33,7 @@ const projectTitle = () =>
 async function req(method, path, body) {
   const res = await fetch(path, {
     method,
-    headers: { "content-type": "application/json", "x-app-password": localStorage.getItem("appPassword") || "" },
+    headers: { "content-type": "application/json", "x-app-password": pwHeader() },
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
@@ -41,15 +41,17 @@ async function req(method, path, body) {
   return data;
 }
 
-let pushTimer;
+let pushTimer, pushWaiting = false; // pushWaiting: a local change not uploaded yet
 function pushSoon() {
   if (!SYNC) return;
   clearTimeout(pushTimer);
   pushTimer = setTimeout(pushState, 1500);
+  pushWaiting = true;
 }
 async function pushState() {
   try {
     await req("PUT", "/api/sync", { state });
+    pushWaiting = false;
     setSyncBadge("☁️ Synced");
   } catch (e) {
     setSyncBadge("⚠️ Not synced");
@@ -141,15 +143,28 @@ function toast(msg, ms = 3500) {
   toast.timer = setTimeout(() => t.classList.add("hidden"), ms);
 }
 
-async function api(path, body, { timeout = 120000 } = {}) {
+// The password is asked for once at a time: calls that fail together (e.g. 8 photo checks at once)
+// share one prompt and then retry with the new password, instead of each asking again.
+// Spaces and autocorrect capitals are a common iPad slip, so it's trimmed (the server trims too).
+let pwAsk = null;
+function askPassword(msg = "Password:") {
+  return (pwAsk ||= new Promise((res) => setTimeout(() => {
+    const pw = (prompt(msg) || "").trim();
+    if (pw) localStorage.setItem("appPassword", pw);
+    res(pw);
+  }, 0)).finally(() => setTimeout(() => (pwAsk = null), 0)));
+}
+const pwHeader = () => (localStorage.getItem("appPassword") || "").trim();
+
+async function api(path, body, { timeout = 120000, tries = 0 } = {}) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeout);
-  let res;
+  let res, sent = ""; // sent = the password this call used
   try {
     res = await fetch(path, {
       method: "POST",
       signal: ctl.signal,
-      headers: { "content-type": "application/json", "x-app-password": localStorage.getItem("appPassword") || "" },
+      headers: { "content-type": "application/json", "x-app-password": (sent = pwHeader()) },
       body: JSON.stringify(body),
     });
   } catch (e) {
@@ -158,9 +173,11 @@ async function api(path, body, { timeout = 120000 } = {}) {
     clearTimeout(timer);
   }
   const data = await res.json().catch(() => ({ error: `Server error (${res.status}) – try again.` }));
-  if (res.status === 401) {
-    const pw = prompt("Password:");
-    if (pw) { localStorage.setItem("appPassword", pw); return api(path, body, { timeout }); }
+  if (res.status === 401 && tries < 3) {
+    // another call may have just been given the new password: retry with it before asking
+    if (pwAsk) await pwAsk;
+    else if (pwHeader() === sent) await askPassword(tries ? "That password didn't work. Password:" : "Password:");
+    if (pwHeader() && pwHeader() !== sent) return api(path, body, { timeout, tries: tries + 1 });
   }
   if (!res.ok || data.error) throw new Error(data.error || res.statusText);
   return data;
@@ -1715,7 +1732,7 @@ function showView(v) {
   document.body.dataset.view = v;
   if (v === "home") renderHome();
   if (v === "job") refreshJobRates();
-  if (v === "bench") { benchFrame = null; renderBench(); }
+  if (v === "bench") renderBench(); // stays on the step and photo you left
   if (v === "cars") { $("#intake").open = true; renderGarage(); }
   paintBenchBtn();
   scrollTo({ top: 0 });
@@ -1754,11 +1771,14 @@ async function boot() {
   renderAll();
 
   const cfg = await fetch("/api/config").then((r) => r.json()).catch(() => ({}));
-  if (cfg.passwordRequired && !localStorage.getItem("appPassword")) {
-    const pw = prompt("Password:");
-    if (pw) localStorage.setItem("appPassword", pw);
-  }
+  if (cfg.passwordRequired && !pwHeader()) await askPassword();
   if (!cfg.sync) return;
+  await bootSync();
+}
+
+// Pull the cloud copy (or push ours) and photos. A wrong saved password asks again (up to 3 times)
+// instead of failing until a reload.
+async function bootSync(tries = 0) {
   try {
     const remote = await req("GET", "/api/sync");
     SYNC = true;
@@ -1783,13 +1803,32 @@ async function boot() {
     renderAll();
     syncPhotos();
   } catch (e) {
-    if (e.status === 401) {
-      localStorage.removeItem("appPassword");
-      toast("Wrong password – reload the page to try again", 6000);
+    if (e.status === 401 && tries < 3) {
+      if (await askPassword("That password didn't work. Password:")) return bootSync(tries + 1);
+      toast("Not synced: no password", 6000);
     }
   }
 }
 boot().finally(openLink);
+
+// Coming back to the app (switched from another device or app): pick up newer changes from the cloud,
+// such as the Workbench step and photo you left off on elsewhere. Skipped while our own change waits to upload.
+let hiddenAt = 0;
+document.addEventListener("visibilitychange", async () => {
+  if (document.hidden) return void (hiddenAt = Date.now());
+  if (!SYNC || SHARE || Date.now() - hiddenAt < 15000 || pushWaiting) return;
+  try {
+    const remote = await req("GET", "/api/sync");
+    if (!remote.state || (remote.state.updatedAt || 0) <= (state.updatedAt || 0)) return;
+    for (const k of Object.keys(state)) delete state[k];
+    Object.assign(state, remote.state);
+    state.breakdowns ||= {};
+    localStorage.setItem("repairState", JSON.stringify(state));
+    loadIntake();
+    renderAll();
+    if (view === "home") renderHome();
+  } catch {}
+});
 
 /* ---------------- deep links (from jdash, a calendar event, a bookmark) ---------------- */
 // ?job=<library id>            opens that saved job

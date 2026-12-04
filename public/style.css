@@ -364,3 +364,9 @@ button.bn-rate { flex: none; font-size: 1em; white-space: nowrap; }
 #benchBtn[aria-current="true"] { border-color: var(--accent); }
 #benchBtn .lbl { max-width: 16em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: bottom; }
 @media (max-width: 599px) { #benchBtn .lbl { display: none; } }
+
+/* ---------- Workbench: every photo of this step, from every video ---------- */
+.bn-views { display: flex; flex-direction: column; gap: 2px; }
+.bn-views .bn-frames { padding: 3px 0; }
+.bn-views .bn-fr { width: 128px; height: 72px; }
+.bn-fr .vtag { position: absolute; left: 3px; top: 3px; padding: 0 5px; border-radius: var(--radius-pill); background: rgba(0,0,0,.75); color: #fff; font-size: .6875em; font-weight: 700; }
