@@ -86,7 +86,7 @@ export default {
    photo:<key>     -> image data URL
    share:<token>   -> library project id                                         */
 
-const PHOTO_KEY = /^(shot:[\w-]{11}:\d+|saved:[\w]+)$/;
+const PHOTO_KEY = /^(shot:[\w-]{11}:\d+(:x\w{1,20})?|saved:[\w]+)$/; // :x… = extra photos of a step (📸 Snap frame)
 
 async function storage(env, request, url) {
   const m = request.method;

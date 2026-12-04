@@ -321,6 +321,7 @@ function renderBench() {
       <section class="bn-main">
         <div class="bn-tabs" role="tablist" aria-label="Videos">${ids.map((id) => `<button role="tab" data-use="${id}" aria-selected="${id === vid}">${isFav(id) ? "♥ " : ""}Video ${vNum(id)}${synced && !refsIn(step, id).length ? " —" : ""}</button>`).join("")}</div>
         <div class="bn-photo shot" data-bn="play" role="button" tabindex="0" aria-label="Play the video from here">${frameHtml(vid, f, { big: true })}</div>
+        ${(() => { const xs = extraKeys(vid, fs, f).filter((k) => photos[k]); return xs.length ? `<div class="bn-extra" aria-label="More photos of this step">${xs.map((k) => `<button class="bn-fr" data-xpk="${k}" aria-label="Your photo">${`<img src="${photos[k]}" alt="" />`}</button>`).join("")}<span class="muted">📷 +${xs.length} of yours</span></div>` : ""; })()}
         <div class="bn-cap row"><span class="muted grow">${isFav(vid) ? "♥ " : ""}Video ${vNum(vid)} · ${esc(v.channel || v.title || "")} · ${fmtTime(fs.t)}${inStep ? "" : ` · <b>video step ${f + 1}: ${esc(fs.title)}</b>`} · tap to play</span>
           ${SHARE ? "" : `<button class="bn-reshoot" data-reshoot="${esc(vid)}:${f}" aria-label="Try this screenshot again">↻ Retake</button>`}
           ${SHARE ? "" : `<button class="bn-reshoot" data-reshoot="${esc(vid)}" aria-label="Take Video ${vNum(vid)}'s screenshots again">↻ All</button>`}
@@ -358,7 +359,7 @@ function renderBench() {
     <button class="bn-drawer narrow-only" data-bn="drawer"><span class="grab"></span><span class="row"><b class="grow">🔩 ${partsTxt}</b><span class="muted">🧰 Tools · 📝 Notes</span></span></button>`;
   wireBench(el, steps, { i, vid, f, step, stepList });
   el.querySelector(".bn-fr.on")?.scrollIntoView({ block: "nearest", inline: "center" });
-  fetchMissing(ids.flatMap((id) => state.breakdowns[id].data.steps.map((_, k) => shotKey(id, k))), () => view === "bench" && renderBench());
+  fetchMissing(ids.flatMap((id) => stepsKeys(id, state.breakdowns[id].data.steps)), () => view === "bench" && renderBench());
 }
 
 function wireBench(el, steps, ctx = {}) {
@@ -396,6 +397,10 @@ function wireBench(el, steps, ctx = {}) {
   }));
   el.querySelectorAll("[data-frame]").forEach((n) => (n.onclick = () => frame(+n.dataset.frame)));
   el.querySelectorAll("[data-use]").forEach((n) => (n.onclick = () => use(n.dataset.use)));
+  el.querySelectorAll("[data-xpk]").forEach((n) => (n.onclick = () => {
+    const fs = vStep(vid, f) || {};
+    viewer({ vid, s: { ...fs, box: null }, img: photos[n.dataset.xpk], label: `${fs.title || ""} — your photo` });
+  }));
   el.querySelectorAll("[data-view]").forEach((n) => (n.onclick = () => { const [id, k] = n.dataset.view.split(":"); use(id, +k); }));
 
   // swipe the big photo to flip frames

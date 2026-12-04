@@ -736,6 +736,11 @@ async function loadPhotos() {
   keys.forEach((k, i) => (photos[k] = vals[i]));
 }
 const shotKey = (vid, i) => `shot:${vid}:${i}`;
+// Extra photos of a step (📸 Snap frame adds, never replaces): ids in step.extra, each its own synced photo.
+const extraKey = (vid, i, id) => `${shotKey(vid, i)}:x${id}`;
+const extraKeys = (vid, s, i) => (s?.extra || []).map((id) => extraKey(vid, i, id));
+const stepKeys = (vid, s, i) => [shotKey(vid, i), ...extraKeys(vid, s, i)];
+const stepsKeys = (vid, steps) => (steps || []).flatMap((s, i) => stepKeys(vid, s, i));
 // Ask the browser not to clear stored photos when space is short (iPad Safari can otherwise).
 try { navigator.storage?.persist?.(); } catch {}
 
@@ -746,7 +751,7 @@ async function syncPhotos() {
   let sizes;
   try { ({ sizes } = await req("GET", "/api/photosizes")); } catch { return; }
   const known = new Set();
-  const add = (snap) => Object.entries(snap?.breakdowns || {}).forEach(([vid, b]) => (b?.data?.steps || []).forEach((_, i) => known.add(shotKey(vid, i))));
+  const add = (snap) => Object.entries(snap?.breakdowns || {}).forEach(([vid, b]) => stepsKeys(vid, b?.data?.steps).forEach((k) => known.add(k)));
   add(state); (state.library || []).forEach((p) => add(p.snapshot));
   let up = 0, down = 0;
   for (const k of Object.keys(photos)) {
@@ -914,7 +919,7 @@ function renderBreakdown() {
   el.querySelectorAll("[data-close-tab]").forEach((n) => (n.onclick = () => removeVideo(n.dataset.closeTab)));
   wireRate(el, refreshJobRates);
   el.querySelectorAll("[data-seek]").forEach((n) => (n.onclick = () => seek(+n.dataset.seek)));
-  el.querySelectorAll(".shot").forEach((n) => (n.onclick = () => openStep(+n.dataset.i)));
+  el.querySelectorAll(".shot").forEach((n) => (n.onclick = (e) => openStep(+n.dataset.i, e.target.dataset?.pk)));
   el.querySelectorAll("[data-save]").forEach((n) => (n.onclick = () => saveStep(v.id, +n.dataset.save)));
   el.querySelectorAll("[data-dl]").forEach((n) => (n.onclick = () => download(photos[shotKey(v.id, +n.dataset.dl)], `${v.title} - step ${+n.dataset.dl + 1}`)));
   $("#askVideo").onclick = () => askBox($("#askVideoBox"), active().problem, `Watching video "${v.title}". Steps: ${(b.steps || []).map((s) => s.title).join("; ")}`);
@@ -925,7 +930,7 @@ function renderBreakdown() {
   if ($("#snapNow")) $("#snapNow").onclick = snapNow;
   makePlayer(v.id);
   // photos made on another device: download them, then just swap the pictures in (keeps the player running)
-  fetchMissing((b.steps || []).map((_, i) => shotKey(v.id, i)), () => {
+  fetchMissing(stepsKeys(v.id, b.steps), () => {
     if (state.active !== v.id) return;
     (b.steps || []).forEach((s, i) => { const n = $(`#step-${i} .shot`); if (n) n.innerHTML = shotHtml(v.id, s, i); });
   });
@@ -947,7 +952,7 @@ function refreshJobRates() {
 async function removeVideo(id) {
   if (!confirm("Remove this video and its step photos? (Saved ⭐ photos stay.)")) return;
   const n = state.breakdowns[id].data.steps?.length || 0;
-  for (let i = 0; i < n; i++) await photoDel(shotKey(id, i), { cloud: true });
+  for (const k of stepsKeys(id, state.breakdowns[id].data.steps)) await photoDel(k, { cloud: true });
   delete state.breakdowns[id];
   if (state.rate) delete state.rate[id];
   if (state.fav === id) state.fav = null;
@@ -967,8 +972,17 @@ function boxHtml(box) {
   return `<div class="hl" style="top:${y1}%;left:${x1}%;height:${y2 - y1}%;width:${x2 - x1}%"></div>`;
 }
 
-function shotHtml(vid, s, i, img = photos[shotKey(vid, i)]) {
-  if (img) return `<img src="${img}" alt="" />${boxHtml(s.box)}${s.unsure ? `<span class="unsure" title="The AI wasn't sure this shows the part. ↻ Retake tries again.">may be unclear</span>` : ""}`;
+// A step's photo. With extra photos (📸 Snap frame) and no img given: a strip you scroll left/right.
+function shotHtml(vid, s, i, img) {
+  const own = img === undefined;
+  if (own) img = photos[shotKey(vid, i)];
+  const main = img ? `<img src="${img}" alt="" />${boxHtml(s.box)}${s.unsure ? `<span class="unsure" title="The AI wasn't sure this shows the part. ↻ Retake tries again.">may be unclear</span>` : ""}` : "";
+  const extra = own ? extraKeys(vid, s, i).filter((k) => photos[k]) : [];
+  if (extra.length) {
+    const n = extra.length + (img ? 1 : 0);
+    return `<div class="shot-strip">${img ? `<div class="ss-item">${main}</div>` : ""}${extra.map((k) => `<div class="ss-item"><img src="${photos[k]}" alt="" data-pk="${k}" /></div>`).join("")}</div><span class="ss-count">📷 ${n} · swipe ↔</span>`;
+  }
+  if (img) return main;
   const desktop = !/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
   return `<img src="https://i.ytimg.com/vi/${vid}/hqdefault.jpg" alt="" class="dim" /><span class="play">${s.miss ? "▶ Not clear in a photo – watch " : desktop ? "📸 No photo yet · " : "▶ "}${fmtTime(s.t)}</span>`;
 }
@@ -1008,17 +1022,31 @@ function viewer(item, { nav, actions = "", onAction } = {}) {
   };
 }
 
-function openStep(i) {
+// pk = one of the step's extra photos (tapped in its strip); else the main one.
+function openStep(i, pk) {
   const { video: v, data: b } = active();
   const s = b.steps[i];
+  const extra = pk && photos[pk];
   viewer(
-    { vid: v.id, s, img: photos[shotKey(v.id, i)], label: `${i + 1}. ${s.title}` },
+    { vid: v.id, s: extra ? { ...s, box: null } : s, img: extra || photos[shotKey(v.id, i)], label: `${i + 1}. ${s.title}` },
     {
       nav: (d) => { const n = i + d; if (n >= 0 && n < b.steps.length) openStep(n); },
-      actions: `<button data-star>⭐ Save</button>`,
-      onAction: (e) => e.target.dataset.star !== undefined && saveStep(v.id, i),
+      actions: `<button data-star>⭐ Save</button>${extra && !SHARE ? `<button data-rmx>🗑 Remove this photo</button>` : ""}`,
+      onAction: (e) => {
+        if (e.target.dataset.star !== undefined) saveStep(v.id, i, extra || undefined);
+        if (e.target.dataset.rmx !== undefined) removeExtra(v.id, i, pk);
+      },
     }
   );
+}
+async function removeExtra(vid, i, pk) {
+  if (!confirm("Remove this photo from the step?")) return;
+  const s = state.breakdowns[vid]?.data?.steps?.[i];
+  if (s?.extra) s.extra = s.extra.filter((id) => extraKey(vid, i, id) !== pk);
+  await photoDel(pk, { cloud: true });
+  save();
+  $("#lightbox").classList.add("hidden"); $("#lightbox").innerHTML = "";
+  renderAll();
 }
 
 function download(dataUrl, name) {
@@ -1030,13 +1058,13 @@ function download(dataUrl, name) {
 }
 
 /* ---------------- saved photos ⭐ ---------------- */
-async function saveStep(vid, i) {
+async function saveStep(vid, i, pic) {
   const { video, data } = state.breakdowns[vid];
   const s = data.steps[i];
   const note = prompt(`Save "${s.title}"\nAdd a note (optional), e.g. "this bolt is a pain, use extension":`, "");
   if (note === null) return;
   const id = Date.now().toString(36);
-  const img = photos[shotKey(vid, i)];
+  const img = pic || photos[shotKey(vid, i)];
   if (img) await photoPut("saved:" + id, img); // own copy, so redoing photos doesn't change it
   (state.saved ||= []).unshift({ id, vid, videoTitle: video.title, step: { ...s }, stepNo: i + 1, note, hasImg: !!img, at: Date.now() });
   save();
@@ -1307,7 +1335,7 @@ async function renderShare() {
         <h2>${esc(v.title)}</h2>
         <a href="https://www.youtube.com/watch?v=${v.id}" target="_blank" rel="noopener">Watch on YouTube</a>
         <div class="cols">${list("🧰 Tools", b.tools)}${list("🔩 Parts", b.parts)}${list("📏 Specs", b.specs)}</div>
-        ${(b.steps || []).map((s, i) => { keys.push(shotKey(v.id, i)); return `
+        ${(b.steps || []).map((s, i) => { keys.push(...stepKeys(v.id, s, i)); return `
           <div class="step">
             <div class="shot" data-key="${shotKey(v.id, i)}" data-vid="${v.id}" data-i="${i}">${shotHtml(v.id, s, i)}</div>
             <div class="step-text"><div><span class="ts">${fmtTime(s.t)}</span> &nbsp;<b>${i + 1}. ${esc(s.title)}</b></div><div>${esc(s.detail)}</div>
@@ -1316,9 +1344,9 @@ async function renderShare() {
       </section>`).join("")}`;
   const stepOf = (vid, i) => snap.breakdowns[vid].data.steps[i];
   const refresh = () => document.querySelectorAll(".shot[data-vid]").forEach((n) => (n.innerHTML = shotHtml(n.dataset.vid, stepOf(n.dataset.vid, +n.dataset.i), +n.dataset.i)));
-  document.querySelectorAll(".shot[data-vid]").forEach((n) => (n.onclick = () => {
-    const s = stepOf(n.dataset.vid, +n.dataset.i);
-    viewer({ vid: n.dataset.vid, s, img: photos[n.dataset.key], label: `${+n.dataset.i + 1}. ${s.title}` });
+  document.querySelectorAll(".shot[data-vid]").forEach((n) => (n.onclick = (e) => {
+    const s = stepOf(n.dataset.vid, +n.dataset.i), pk = e.target.dataset?.pk;
+    viewer({ vid: n.dataset.vid, s: pk ? { ...s, box: null } : s, img: photos[pk || n.dataset.key], label: `${+n.dataset.i + 1}. ${s.title}` });
   }));
   document.querySelectorAll(".saved-item[data-sk]").forEach((n) => (n.onclick = () => {
     const x = saved.find((y) => "saved:" + y.id === n.dataset.sk);
@@ -1755,10 +1783,20 @@ async function snapNow() {
     (b.steps || []).forEach((s, i) => { if (s.t <= t) idx = i; });
     const c = grabPlayerFrame();
     if (isBlank(c)) return toast("That frame is black – let the video play a second and try again");
-    await photoPut(shotKey(v.id, idx), c.toDataURL("image/jpeg", 0.9));
-    if (b.steps[idx]?.miss) { delete b.steps[idx].miss; save(); }
+    // Adds a photo: the step's main one if it has none yet, otherwise one more in its strip.
+    const s = b.steps[idx], img = c.toDataURL("image/jpeg", 0.9);
+    let n = 1;
+    if (!goodShot(shotKey(v.id, idx))) await photoPut(shotKey(v.id, idx), img);
+    else {
+      const id = Date.now().toString(36);
+      (s.extra ||= []).push(id);
+      await photoPut(extraKey(v.id, idx, id), img);
+      n = s.extra.length + 1;
+    }
+    delete s.miss;
+    save();
     renderBreakdown();
-    toast(`Saved to step ${idx + 1}`);
+    toast(n > 1 ? `Added to step ${idx + 1} – it has ${n} photos now (swipe ↔)` : `Saved to step ${idx + 1}`);
   } catch (e) {
     toast("Capture cancelled: " + e.message);
   }
