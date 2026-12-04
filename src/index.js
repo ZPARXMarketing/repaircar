@@ -817,13 +817,19 @@ const YT_CLIENTS = [
     ua: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)" },
 ];
 
+// Some clients get only the smaller preview sizes; keep the biggest we see, stop once it's full size.
+const specArea = (spec) => Math.max(0, ...spec.split("|").slice(1).map((p) => { const [w, h] = p.split("#"); return (+w || 0) * (+h || 0); }));
+const FULL = 160 * 90;
+
 async function storyboardSpec(id) {
   const why = [];
+  let best = null;
+  const take = (spec) => { if (!best || specArea(spec) > specArea(best)) best = spec; return specArea(best) >= FULL; };
   // 1) the watch page
   try {
     const html = await (await fetch(`https://www.youtube.com/watch?v=${id}&hl=en`, { headers: YT_HEADERS })).text();
     const m = html.match(/"playerStoryboardSpecRenderer":\{"spec":"((?:[^"\\]|\\.)*)"/);
-    if (m) return JSON.parse(`"${m[1]}"`);
+    if (m && take(JSON.parse(`"${m[1]}"`))) return best;
     why.push("page:" + ((html.match(/"playabilityStatus":\{"status":"(\w+)"/) || [])[1] || "no-spec"));
   } catch (e) { why.push("page:" + e.message); }
   // 2) YouTube's own player API, as each kind of player
@@ -838,10 +844,12 @@ async function storyboardSpec(id) {
       });
       const j = await r.json().catch(() => ({}));
       const spec = j?.storyboards?.playerStoryboardSpecRenderer?.spec;
-      if (spec) return spec;
+      if (spec && take(spec)) return best;
+      if (spec) { why.push(`${c.name}:small`); continue; }
       why.push(`${c.name}:${r.status}/${j?.playabilityStatus?.status || "no-spec"}`);
     } catch (e) { why.push(`${c.name}:${e.message}`); }
   }
+  if (best) return best;
   console.log("storyboard spec missing", id, why.join(" "));
   const err = new Error("YouTube didn't share this video's preview frames");
   err.why = why;
