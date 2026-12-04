@@ -33,7 +33,7 @@ const projectTitle = () =>
 async function req(method, path, body) {
   const res = await fetch(path, {
     method,
-    headers: { "content-type": "application/json", "x-app-password": localStorage.getItem("appPassword") || "" },
+    headers: { "content-type": "application/json", "x-app-password": pwHeader() },
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
@@ -41,15 +41,17 @@ async function req(method, path, body) {
   return data;
 }
 
-let pushTimer;
+let pushTimer, pushWaiting = false; // pushWaiting: a local change not uploaded yet
 function pushSoon() {
   if (!SYNC) return;
   clearTimeout(pushTimer);
   pushTimer = setTimeout(pushState, 1500);
+  pushWaiting = true;
 }
 async function pushState() {
   try {
     await req("PUT", "/api/sync", { state });
+    pushWaiting = false;
     setSyncBadge("☁️ Synced");
   } catch (e) {
     setSyncBadge("⚠️ Not synced");
@@ -141,15 +143,28 @@ function toast(msg, ms = 3500) {
   toast.timer = setTimeout(() => t.classList.add("hidden"), ms);
 }
 
-async function api(path, body, { timeout = 120000 } = {}) {
+// The password is asked for once at a time: calls that fail together (e.g. 8 photo checks at once)
+// share one prompt and then retry with the new password, instead of each asking again.
+// Spaces and autocorrect capitals are a common iPad slip, so it's trimmed (the server trims too).
+let pwAsk = null;
+function askPassword(msg = "Password:") {
+  return (pwAsk ||= new Promise((res) => setTimeout(() => {
+    const pw = (prompt(msg) || "").trim();
+    if (pw) localStorage.setItem("appPassword", pw);
+    res(pw);
+  }, 0)).finally(() => setTimeout(() => (pwAsk = null), 0)));
+}
+const pwHeader = () => (localStorage.getItem("appPassword") || "").trim();
+
+async function api(path, body, { timeout = 120000, tries = 0 } = {}) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeout);
-  let res;
+  let res, sent = ""; // sent = the password this call used
   try {
     res = await fetch(path, {
       method: "POST",
       signal: ctl.signal,
-      headers: { "content-type": "application/json", "x-app-password": localStorage.getItem("appPassword") || "" },
+      headers: { "content-type": "application/json", "x-app-password": (sent = pwHeader()) },
       body: JSON.stringify(body),
     });
   } catch (e) {
@@ -158,9 +173,11 @@ async function api(path, body, { timeout = 120000 } = {}) {
     clearTimeout(timer);
   }
   const data = await res.json().catch(() => ({ error: `Server error (${res.status}) – try again.` }));
-  if (res.status === 401) {
-    const pw = prompt("Password:");
-    if (pw) { localStorage.setItem("appPassword", pw); return api(path, body, { timeout }); }
+  if (res.status === 401 && tries < 3) {
+    // another call may have just been given the new password: retry with it before asking
+    if (pwAsk) await pwAsk;
+    else if (pwHeader() === sent) await askPassword(tries ? "That password didn't work. Password:" : "Password:");
+    if (pwHeader() && pwHeader() !== sent) return api(path, body, { timeout, tries: tries + 1 });
   }
   if (!res.ok || data.error) throw new Error(data.error || res.statusText);
   return data;
@@ -553,7 +570,6 @@ async function priceParts(add, btn) {
     state.parts ||= [];
     for (const x of parts) if (!state.parts.some((y) => normPart(y.name) === normPart(x.name))) state.parts.push({ id: Math.random().toString(36).slice(2, 9), ...x, paid: null, where: "" });
     state.partsSeen = [...(state.partsSeen || []), ...add];
-    secOpen.parts = true;
     save();
     renderParts();
     if (!parts.length) toast("Already on the list");
@@ -566,7 +582,7 @@ function renderParts() {
   const pend = pendingParts();
   if (!parts.length && !pend.length && !state.part) return el.classList.add("hidden");
   const t = partsTotals();
-  sec(el, "parts", "🔩 Parts &amp; prices", `<span id="partsMeta">${esc(t.meta)}</span>`, `
+  sec(el, "parts2", "🔩 Parts &amp; prices", `<span id="partsMeta">${esc(t.meta)}</span>`, `
     ${pend.length ? `<div class="banner">
       <div><b>${pend.length} part${pend.length === 1 ? "" : "s"} to price</b><br><span class="muted">${pend.map(esc).join(" · ")}</span></div>
       <button class="primary" id="pricePend">💲 Price ${pend.length === 1 ? "it" : "them"}</button></div>` : ""}
@@ -588,7 +604,7 @@ function renderParts() {
     <div class="qa"><input id="addPart" placeholder="Add a part, e.g. coolant, drain plug gasket" aria-label="Add a part" /><button id="addPartBtn">Add</button></div>
     <div class="totals" id="partsTotals">${t.line}</div>
     <label class="chk"><input type="checkbox" id="partsDone" ${state.partsDone ? "checked" : ""} /> I have all the parts <span class="muted">(moves the job to Ready to wrench)</span></label>
-    <p class="muted">≈ prices are AI estimates for typical US stores, not live prices. Tap a store to see today's price for your car. 🔎 Compare searches many stores at once.</p>`, true);
+    <p class="muted">≈ prices are AI estimates for typical US stores, not live prices. Tap a store to see today's price for your car. 🔎 Compare searches many stores at once.</p>`, false);
 
   if ($("#pricePend")) $("#pricePend").onclick = (e) => priceParts(pend, e.currentTarget);
   const add = () => {
@@ -1003,7 +1019,7 @@ function renderProject() {
   el.innerHTML = `
     <div class="project-head">
       <div><span class="muted">Current repair</span><h2>${esc(projectTitle())}</h2>
-        ${item ? `<span class="badge ${item.status}">${item.status === "fixed" ? "✅ Fixed" : "🔧 In progress"}</span> <span class="muted">· auto-saved to Saved jobs</span>` : ""}
+        ${item ? `<button class="quiet" id="jobStatus" aria-label="Change status">${item.status === "fixed" ? "✅" : "🔧"} ${esc(stageName(jobStage(item)))} ▾</button> <span class="muted">· auto-saved to Saved jobs</span>` : ""}
       </div>
       <div class="row">
         ${Object.keys(state.breakdowns || {}).length ? `<button class="primary" id="openBench">🧰 Open Workbench</button>` : ""}
@@ -1015,6 +1031,8 @@ function renderProject() {
   if ($("#markFixed")) $("#markFixed").onclick = () => { if (!item) addToLibrary("fixed"); else setStatus(item, "fixed"); };
   if ($("#markOpen")) $("#markOpen").onclick = () => setStatus(item, "in_progress");
   if ($("#openBench")) $("#openBench").onclick = () => go("bench");
+  if ($("#jobStatus")) $("#jobStatus").onclick = () => openMoveSheet(item);
+  paintBenchBtn();
 }
 
 // Every repair lives in the Library from its first diagnosis, so nothing can be lost.
@@ -1700,6 +1718,7 @@ function renderAll() {
   renderParts();
   renderBreakdown();
   renderHome();
+  paintBenchBtn();
   if (view === "bench") renderBench();
 }
 
@@ -1713,8 +1732,9 @@ function showView(v) {
   document.body.dataset.view = v;
   if (v === "home") renderHome();
   if (v === "job") refreshJobRates();
-  if (v === "bench") { benchFrame = null; renderBench(); }
+  if (v === "bench") renderBench(); // stays on the step and photo you left
   if (v === "cars") { $("#intake").open = true; renderGarage(); }
+  paintBenchBtn();
   scrollTo({ top: 0 });
 }
 function go(v) {
@@ -1751,11 +1771,14 @@ async function boot() {
   renderAll();
 
   const cfg = await fetch("/api/config").then((r) => r.json()).catch(() => ({}));
-  if (cfg.passwordRequired && !localStorage.getItem("appPassword")) {
-    const pw = prompt("Password:");
-    if (pw) localStorage.setItem("appPassword", pw);
-  }
+  if (cfg.passwordRequired && !pwHeader()) await askPassword();
   if (!cfg.sync) return;
+  await bootSync();
+}
+
+// Pull the cloud copy (or push ours) and photos. A wrong saved password asks again (up to 3 times)
+// instead of failing until a reload.
+async function bootSync(tries = 0) {
   try {
     const remote = await req("GET", "/api/sync");
     SYNC = true;
@@ -1780,13 +1803,32 @@ async function boot() {
     renderAll();
     syncPhotos();
   } catch (e) {
-    if (e.status === 401) {
-      localStorage.removeItem("appPassword");
-      toast("Wrong password – reload the page to try again", 6000);
+    if (e.status === 401 && tries < 3) {
+      if (await askPassword("That password didn't work. Password:")) return bootSync(tries + 1);
+      toast("Not synced: no password", 6000);
     }
   }
 }
 boot().finally(openLink);
+
+// Coming back to the app (switched from another device or app): pick up newer changes from the cloud,
+// such as the Workbench step and photo you left off on elsewhere. Skipped while our own change waits to upload.
+let hiddenAt = 0;
+document.addEventListener("visibilitychange", async () => {
+  if (document.hidden) return void (hiddenAt = Date.now());
+  if (!SYNC || SHARE || Date.now() - hiddenAt < 15000 || pushWaiting) return;
+  try {
+    const remote = await req("GET", "/api/sync");
+    if (!remote.state || (remote.state.updatedAt || 0) <= (state.updatedAt || 0)) return;
+    for (const k of Object.keys(state)) delete state[k];
+    Object.assign(state, remote.state);
+    state.breakdowns ||= {};
+    localStorage.setItem("repairState", JSON.stringify(state));
+    loadIntake();
+    renderAll();
+    if (view === "home") renderHome();
+  } catch {}
+});
 
 /* ---------------- deep links (from jdash, a calendar event, a bookmark) ---------------- */
 // ?job=<library id>            opens that saved job

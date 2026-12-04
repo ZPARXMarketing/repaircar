@@ -230,7 +230,13 @@ input[type="checkbox"] { width: 24px; height: 24px; min-height: 0; padding: 0; m
 .kcard-main:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .kcard-title { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-2); flex-wrap: wrap; }
 .kcard-act { padding: 0 var(--space-3) var(--space-2); }
-.kcard-act button { width: 100%; }
+.kcard-act { display: flex; gap: var(--space-2); }
+.kcard-act button { flex: 1; }
+.kcard-act .kmove { flex: none; }
+.kcard { touch-action: pan-y; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.kcard.dragging { opacity: .35; }
+.kcard.ghost { position: fixed; z-index: 50; pointer-events: none; box-shadow: 0 8px 24px rgba(0,0,0,.35); opacity: .95; margin: 0; list-style: none; }
+.drop-on { outline: 3px dashed var(--accent); outline-offset: 2px; }
 @media (max-width: 759px) {
   .board { grid-template-columns: minmax(0, 1fr); }
   .stage-col { border: 0; padding: 0; background: none; }
@@ -354,3 +360,13 @@ button.fav.on { border-color: var(--accent); color: var(--accent); font-weight: 
 .bn-cap { gap: var(--space-2); }
 button.bn-rate { flex: none; font-size: 1em; white-space: nowrap; }
 .bn-sync { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); padding: var(--space-2) var(--space-3); border: 2px dashed var(--line); border-radius: var(--radius-md); }
+
+#benchBtn[aria-current="true"] { border-color: var(--accent); }
+#benchBtn .lbl { max-width: 16em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: bottom; }
+@media (max-width: 599px) { #benchBtn .lbl { display: none; } }
+
+/* ---------- Workbench: every photo of this step, from every video ---------- */
+.bn-views { display: flex; flex-direction: column; gap: 2px; }
+.bn-views .bn-frames { padding: 3px 0; }
+.bn-views .bn-fr { width: 128px; height: 72px; }
+.bn-fr .vtag { position: absolute; left: 3px; top: 3px; padding: 0 5px; border-radius: var(--radius-pill); background: rgba(0,0,0,.75); color: #fff; font-size: .6875em; font-weight: 700; }
