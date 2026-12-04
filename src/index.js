@@ -88,6 +88,31 @@ async function storage(env, request, url) {
       return json({ updatedAt: doc.updatedAt });
     }
   }
+  // Size of every photo in the cloud, so each device can upload what the cloud lacks (or has only a
+  // tiny copy of) and download better copies than its own. Sizes ride along as KV metadata.
+  if (url.pathname === "/api/photosizes" && m === "GET") {
+    const sizes = {};
+    const unknown = [];
+    let cursor;
+    do {
+      const page = await env.STORE.list({ prefix: "photo:", cursor });
+      for (const k of page.keys) {
+        const key = k.name.slice(6);
+        if (k.metadata?.n) sizes[key] = k.metadata.n;
+        else unknown.push(key);
+      }
+      cursor = page.list_complete ? null : page.cursor;
+    } while (cursor);
+    // older photos have no size yet: read them once and store it (a few at a time per call)
+    await Promise.all(unknown.slice(0, 50).map(async (key) => {
+      const v = await env.STORE.get("photo:" + key);
+      if (!v) return;
+      sizes[key] = v.length;
+      await env.STORE.put("photo:" + key, v, { metadata: { n: v.length } });
+    }));
+    unknown.slice(50).forEach((key) => (sizes[key] = -1)); // size not known yet
+    return json({ sizes });
+  }
   if (url.pathname === "/api/photo") {
     const k = url.searchParams.get("k") || "";
     if (!PHOTO_KEY.test(k)) return json({ error: "Bad photo key" }, 400);
@@ -98,7 +123,7 @@ async function storage(env, request, url) {
     if (m === "PUT") {
       const { data } = await request.json();
       if (!/^data:image\/(jpeg|png|webp);base64,/.test(data || "")) return json({ error: "Bad image" }, 400);
-      await env.STORE.put("photo:" + k, data);
+      await env.STORE.put("photo:" + k, data, { metadata: { n: data.length } });
       return json({ ok: true });
     }
     if (m === "DELETE") {
