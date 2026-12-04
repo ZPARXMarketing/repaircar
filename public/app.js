@@ -550,7 +550,6 @@ async function priceParts(add, btn) {
     state.parts ||= [];
     for (const x of parts) if (!state.parts.some((y) => normPart(y.name) === normPart(x.name))) state.parts.push({ id: Math.random().toString(36).slice(2, 9), ...x, paid: null, where: "" });
     state.partsSeen = [...(state.partsSeen || []), ...add];
-    secOpen.parts = true;
     save();
     renderParts();
     if (!parts.length) toast("Already on the list");
@@ -563,7 +562,7 @@ function renderParts() {
   const pend = pendingParts();
   if (!parts.length && !pend.length && !state.part) return el.classList.add("hidden");
   const t = partsTotals();
-  sec(el, "parts", "🔩 Parts &amp; prices", `<span id="partsMeta">${esc(t.meta)}</span>`, `
+  sec(el, "parts2", "🔩 Parts &amp; prices", `<span id="partsMeta">${esc(t.meta)}</span>`, `
     ${pend.length ? `<div class="banner">
       <div><b>${pend.length} part${pend.length === 1 ? "" : "s"} to price</b><br><span class="muted">${pend.map(esc).join(" · ")}</span></div>
       <button class="primary" id="pricePend">💲 Price ${pend.length === 1 ? "it" : "them"}</button></div>` : ""}
@@ -585,7 +584,7 @@ function renderParts() {
     <div class="qa"><input id="addPart" placeholder="Add a part, e.g. coolant, drain plug gasket" aria-label="Add a part" /><button id="addPartBtn">Add</button></div>
     <div class="totals" id="partsTotals">${t.line}</div>
     <label class="chk"><input type="checkbox" id="partsDone" ${state.partsDone ? "checked" : ""} /> I have all the parts <span class="muted">(moves the job to Ready to wrench)</span></label>
-    <p class="muted">≈ prices are AI estimates for typical US stores, not live prices. Tap a store to see today's price for your car. 🔎 Compare searches many stores at once.</p>`, true);
+    <p class="muted">≈ prices are AI estimates for typical US stores, not live prices. Tap a store to see today's price for your car. 🔎 Compare searches many stores at once.</p>`, false);
 
   if ($("#pricePend")) $("#pricePend").onclick = (e) => priceParts(pend, e.currentTarget);
   const add = () => {
@@ -964,7 +963,7 @@ function renderProject() {
   el.innerHTML = `
     <div class="project-head">
       <div><span class="muted">Current repair</span><h2>${esc(projectTitle())}</h2>
-        ${item ? `<span class="badge ${item.status}">${item.status === "fixed" ? "✅ Fixed" : "🔧 In progress"}</span> <span class="muted">· auto-saved to Saved jobs</span>` : ""}
+        ${item ? `<button class="quiet" id="jobStatus" aria-label="Change status">${item.status === "fixed" ? "✅" : "🔧"} ${esc(stageName(jobStage(item)))} ▾</button> <span class="muted">· auto-saved to Saved jobs</span>` : ""}
       </div>
       <div class="row">
         ${Object.keys(state.breakdowns || {}).length ? `<button class="primary" id="openBench">🧰 Open Workbench</button>` : ""}
@@ -976,6 +975,8 @@ function renderProject() {
   if ($("#markFixed")) $("#markFixed").onclick = () => { if (!item) addToLibrary("fixed"); else setStatus(item, "fixed"); };
   if ($("#markOpen")) $("#markOpen").onclick = () => setStatus(item, "in_progress");
   if ($("#openBench")) $("#openBench").onclick = () => go("bench");
+  if ($("#jobStatus")) $("#jobStatus").onclick = () => openMoveSheet(item);
+  paintBenchBtn();
 }
 
 // Every repair lives in the Library from its first diagnosis, so nothing can be lost.
@@ -1661,6 +1662,7 @@ function renderAll() {
   renderParts();
   renderBreakdown();
   renderHome();
+  paintBenchBtn();
   if (view === "bench") renderBench();
 }
 
@@ -1676,6 +1678,7 @@ function showView(v) {
   if (v === "job") refreshJobRates();
   if (v === "bench") { benchFrame = null; renderBench(); }
   if (v === "cars") { $("#intake").open = true; renderGarage(); }
+  paintBenchBtn();
   scrollTo({ top: 0 });
 }
 function go(v) {

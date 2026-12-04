@@ -28,12 +28,38 @@ function jobStepCount(s = {}) {
 //   figure = no fix picked yet (diagnosis only, or nothing yet)
 //   parts  = a part/fix is picked but not every part is in hand
 //   ready  = every listed part is ticked "Got it" (or "I have all the parts")
-function jobStage(p) {
+function autoStage(p) {
   const s = p.snapshot || {};
   if (p.status === "fixed") return "fixed";
   if (!s.part) return "figure";
   return partsReady(s) ? "ready" : "parts";
 }
+// A stage you set by hand (drag, or Status ▾) sticks until the job moves on by itself.
+function jobStage(p) {
+  const auto = autoStage(p);
+  return p.stage && p.stage !== "fixed" && auto !== "fixed" && p.stageAuto === auto ? p.stage : auto;
+}
+// Move a job to a stage by hand. Fixed sets it fixed; anything else un-fixes it.
+function setStage(p, k) {
+  if (!p || !stageName(k) || jobStage(p) === k) return;
+  delete p.stage; delete p.stageAuto;
+  if (k === "fixed") { setStatus(p, "fixed"); return renderHome(); }
+  if (p.status === "fixed") { p.status = "in_progress"; p.fixedAt = null; }
+  const auto = autoStage(p);
+  if (auto !== k) { p.stage = k; p.stageAuto = auto; }
+  p.updated = Date.now();
+  save();
+  renderProject(); renderLibrary(); renderHome();
+  toast(`Moved to ${stageName(k)}`);
+}
+// "Move to" sheet: the same as dragging, for when dragging is awkward.
+function openMoveSheet(p) {
+  const cur = jobStage(p);
+  openSheet(`<div class="sheet-h"><h2 class="grow">Status · ${esc(p.title)}</h2><button data-close aria-label="Close">✕</button></div>
+    <div class="sheet-body bn-menu">${STAGES.map(([k, l]) => `<button data-to="${k}"${k === cur ? ' aria-current="true" disabled' : ""}>${k === cur ? "● " : ""}${l}</button>`).join("")}</div>`,
+    (e) => { const k = e.target.closest("[data-to]")?.dataset.to; if (k) { closeSheet(); setStage(p, k); } });
+}
+
 function partsReady(s = {}) {
   if (s.partsDone) return true;
   const parts = s.parts || [];
@@ -104,17 +130,17 @@ function renderHome() {
     const cur = p.id === state.currentId;
     const action = st === "ready" ? (hasSteps(p) ? `<button class="primary" data-bench="${esc(p.id)}">Start in Workbench</button>` : `<button data-open="${esc(p.id)}">Find videos</button>`)
       : st !== "fixed" && s.bench && hasSteps(p) ? `<button data-bench="${esc(p.id)}">Workbench ▶</button>` : "";
-    return `<li class="kcard ${st}${cur ? " on" : ""}">
+    return `<li class="kcard ${st}${cur ? " on" : ""}" data-drag="${esc(p.id)}">
       <div class="kcard-main" role="button" tabindex="0" data-open="${esc(p.id)}" aria-label="Open ${esc(p.title)}">
         <div class="kcard-title"><b>${esc(p.title)}</b>${homeView.car === "all" && cars.length > 1 ? `<span class="tag">${esc(carLabel(s.car))}</span>` : ""}</div>
         <div class="muted">${esc(stageLine(p))}</div>
-      </div>${action ? `<div class="kcard-act">${action}</div>` : ""}</li>`;
+      </div><div class="kcard-act">${action}<button class="quiet kmove" data-move="${esc(p.id)}" aria-label="Change status of ${esc(p.title)}">Status ▾</button></div></li>`;
   };
   const col = ([k, label]) => {
     const list = by[k];
     const cap = k === "fixed" ? 4 : 8;
     const shown = homeMore[k] || list.length <= cap + 1 ? list : list.slice(0, cap);
-    return `<section class="stage-col ${k}${homeView.stage === k ? " sel" : ""}" aria-label="${label}">
+    return `<section data-drop="${k}" class="stage-col ${k}${homeView.stage === k ? " sel" : ""}" aria-label="${label}">
       <h3 class="stage-h">${label} <span class="count">${list.length}</span></h3>
       ${list.length ? `<ul class="kcards">${shown.map(card).join("")}</ul>` : `<p class="muted stage-empty">${{ figure: "Nothing to figure out.", parts: "No parts to get.", ready: "Nothing ready yet.", fixed: "Nothing fixed yet." }[k]}</p>`}
       ${shown.length < list.length ? `<button class="quiet" data-more="${k}">Show ${list.length - shown.length} more</button>` : ""}
@@ -134,7 +160,7 @@ function renderHome() {
       <button class="primary big" data-resume="${esc(res.id)}">Resume ▶</button></div>` : ""}
     ${jobs.length ? `
       <div class="stage-pills" role="tablist" aria-label="Stage">${STAGES.map(([k, l]) =>
-        `<button class="chip" role="tab" data-stage="${k}" aria-selected="${homeView.stage === k}">${l} <span class="count">${by[k].length}</span></button>`).join("")}</div>
+        `<button class="chip" role="tab" data-drop="${k}" data-stage="${k}" aria-selected="${homeView.stage === k}">${l} <span class="count">${by[k].length}</span></button>`).join("")}</div>
       <div class="board">${STAGES.map(col).join("")}</div>`
     : `<div class="empty"><b>No jobs${homeView.car !== "all" ? " for this car" : ""} yet.</b><span class="muted">Tap <b>＋ New</b> to replace a part or diagnose a problem.</span><button class="primary" data-go="new">＋ New repair</button></div>`}`;
   wireHome(el, by);
@@ -152,5 +178,80 @@ function wireHome(el, by) {
     if (n.getAttribute("role") === "button") n.onkeydown = (e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), open(e));
   });
   el.querySelectorAll("[data-bench]").forEach((b) => (b.onclick = () => openProject(find(b.dataset.bench), "bench")));
+  el.querySelectorAll("[data-move]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); openMoveSheet(find(b.dataset.move)); }));
+  el.querySelectorAll("[data-drag]").forEach((n) => wireDrag(n, el, find));
   el.querySelectorAll("[data-resume]").forEach((b) => (b.onclick = () => { const p = find(b.dataset.resume); openProject(p, hasSteps(p) ? "bench" : "job"); }));
+}
+
+// Drag a card to another stage (mouse, pen or finger). Touch: hold the card a moment, then drag,
+// so scrolling still works. Drop on a column (iPad/PC) or on a stage pill (phone).
+let dragging = null;
+function wireDrag(card, root, find) {
+  let hold = null, start = null, ghost = null;
+  const target = (x, y) => document.elementFromPoint(x, y)?.closest("#home [data-drop]");
+  const mark = (t) => root.querySelectorAll("[data-drop]").forEach((d) => d.classList.toggle("drop-on", d === t));
+  const begin = (e) => {
+    dragging = card.dataset.drag;
+    const r = card.getBoundingClientRect();
+    ghost = card.cloneNode(true);
+    ghost.className += " ghost";
+    Object.assign(ghost.style, { width: r.width + "px", left: r.left + "px", top: r.top + "px" });
+    ghost.dataset.dx = e.clientX - r.left; ghost.dataset.dy = e.clientY - r.top;
+    document.body.appendChild(ghost);
+    card.classList.add("dragging");
+    try { card.setPointerCapture(e.pointerId); } catch {}
+    navigator.vibrate?.(15);
+  };
+  const end = () => { clearTimeout(hold); hold = null; start = null; ghost?.remove(); ghost = null; card.classList.remove("dragging"); mark(null); setTimeout(() => (dragging = null)); };
+  card.addEventListener("pointerdown", (e) => {
+    if (e.button > 0 || e.target.closest("button")) return;
+    start = { x: e.clientX, y: e.clientY, id: e.pointerId };
+    if (e.pointerType === "mouse") return; // mouse: drag starts after moving a few px
+    hold = setTimeout(() => start && begin(e), 350);
+  });
+  card.addEventListener("pointermove", (e) => {
+    if (!start) return;
+    if (!ghost) {
+      const far = Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8;
+      if (e.pointerType === "mouse" ? far : far && hold) { if (e.pointerType !== "mouse") return end(); begin(e); } // touch moved before the hold: it's a scroll
+      if (!ghost) return;
+    }
+    e.preventDefault();
+    ghost.style.left = e.clientX - ghost.dataset.dx + "px";
+    ghost.style.top = e.clientY - ghost.dataset.dy + "px";
+    mark(target(e.clientX, e.clientY));
+  });
+  card.addEventListener("pointerup", (e) => {
+    if (!ghost) return end();
+    const t = target(e.clientX, e.clientY), id = dragging;
+    end();
+    if (t) setStage(find(id), t.dataset.drop);
+  });
+  card.addEventListener("pointercancel", end);
+  card.addEventListener("touchmove", (e) => ghost && e.preventDefault(), { passive: false });
+  card.addEventListener("contextmenu", (e) => hold !== null && e.preventDefault());
+  // a drag shouldn't also open the job
+  card.addEventListener("click", (e) => { if (dragging) { e.stopPropagation(); e.preventDefault(); } }, true);
+}
+
+// Header 🧰 button: the job on your workbench = the open job if it has video steps, else the
+// one you worked on last that has them. Its name shows on the button (wide screens).
+function benchJob() {
+  const lib = state.library || [];
+  const cur = lib.find((p) => p.id === state.currentId);
+  if (cur && Object.keys(state.breakdowns || {}).length && cur.status !== "fixed") return cur;
+  return lib.filter((p) => p.status !== "fixed" && hasSteps(p)).sort((a, b) => lastTouched(b) - lastTouched(a))[0] || (cur && Object.keys(state.breakdowns || {}).length ? cur : null);
+}
+function paintBenchBtn() {
+  const b = document.getElementById("benchBtn");
+  if (!b) return;
+  const p = SHARE ? null : benchJob();
+  b.classList.toggle("hidden", !p);
+  if (!p) return;
+  const t = p.title.length > 26 ? p.title.slice(0, 25) + "…" : p.title;
+  b.innerHTML = `🧰 <span class="lbl">${esc(t)}</span>`;
+  b.title = `Workbench: ${p.title}`;
+  b.setAttribute("aria-label", `Open the Workbench: ${p.title}`);
+  b.setAttribute("aria-current", String(view === "bench"));
+  b.onclick = () => (p.id === state.currentId ? go("bench") : openProject(p, "bench"));
 }

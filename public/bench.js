@@ -61,12 +61,62 @@ function startSync() {
     car: state.car,
     job: projectTitle(),
     videos: ids.map((id) => ({ id, title: vTitle(id).title, channel: vTitle(id).channel, steps: state.breakdowns[id].data.steps.map((s) => ({ t: s.t, title: s.title, detail: s.detail })) })),
-  }, { timeout: 120000 }), { retry: () => startSync() })
+  }, { timeout: 240000 }), { retry: () => startSync() })
     .then((r) => setJobSteps({ sig, synced: true, steps: r.steps }))
-    .catch((e) => { benchErr = e.message; benchErrSig = sig; })
+    .catch((e) => {
+      // AI didn't answer: line the videos up by their step names instead, so Compare still works.
+      const local = localMatch(ids);
+      if (local) { setJobSteps({ sig, synced: true, approx: true, steps: local }); toast(`AI comparison failed (${e.message}). Matched the videos by step names instead; tap 🔄 Re-compare to try the AI again.`, 9000); }
+      else { benchErr = e.message; benchErrSig = sig; }
+    })
     .finally(() => { benchSyncing = null; if (view === "bench") renderBench(); });
   benchSyncing.t0 = t0;
   renderBench();
+}
+
+// Fallback matching without AI: the video with the most steps is the backbone; every other video's
+// steps attach (in order) to the backbone step whose words overlap most.
+const stepWords = (s) => new Set(`${s.title} ${s.detail || ""}`.toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter((w) => w.length > 2 && !STOP.has(w)));
+const STOP = new Set("the and then with from this that your you for off out into onto remove install new old use using make sure it's its are was".split(" "));
+function localMatch(ids) {
+  const vs = ids.map((id) => ({ id, steps: state.breakdowns[id]?.data?.steps || [] })).filter((v) => v.steps.length);
+  if (vs.length < 2) return null;
+  const base = [...vs].sort((a, b) => b.steps.length - a.steps.length)[0];
+  const out = base.steps.map((s, i) => ({ title: s.title, detail: s.detail, tools: [], refs: [{ vid: base.id, s: i, tip: "" }] }));
+  const bw = base.steps.map(stepWords);
+  for (const v of vs) {
+    if (v === base) continue;
+    let from = 0;
+    v.steps.forEach((s, k) => {
+      const w = stepWords(s);
+      let best = -1, score = 0;
+      for (let j = from; j < bw.length; j++) {
+        let n = 0; w.forEach((x) => bw[j].has(x) && n++);
+        const sc = n / Math.max(1, Math.min(w.size, bw[j].size));
+        if (sc > score) { score = sc; best = j; }
+      }
+      if (best >= 0 && score >= 0.34 && !out[best].refs.some((r) => r.vid === v.id)) { out[best].refs.push({ vid: v.id, s: k, tip: "" }); from = best; }
+    });
+  }
+  return out;
+}
+
+// Videos in this job's lists that never had their steps read (so the Workbench can't compare them).
+function jobVideosUnread() {
+  const have = new Set(Object.keys(state.breakdowns || {}));
+  const seen = new Set();
+  return (state.videoSets || []).flatMap((set) => set.videos.map((v) => ({ v, problem: set.problem })))
+    .filter(({ v, problem }) => !have.has(v.id) && !/^how to check/i.test(problem || "") && !seen.has(v.id) && seen.add(v.id))
+    .slice(0, Math.max(0, 8 - benchVideos().length));
+}
+async function readMoreVideos(btn) {
+  const list = jobVideosUnread();
+  for (const { v, problem } of list) {
+    state.problem = (state.diagnosis?.problems || []).find((p) => p.name === problem) || state.problem || { name: problem };
+    await getBreakdown(v, null);
+    if (view === "bench") renderBench();
+  }
+  if (benchVideos().length > 1 && view === "bench") startSync();
 }
 
 // Keep your place: the step you were on (and the ones you ticked) carry over to the matched list.
@@ -182,7 +232,14 @@ function renderBench() {
   const got = parts.filter((x) => x.got).length;
   const partsTxt = state.partsDone ? "Parts ✓" : parts.length ? `Parts ${got}/${parts.length}${got === parts.length ? " ✓" : ""}` : "Parts";
   const last = i === steps.length - 1;
-  const others = byRating(ids.filter((id) => id !== vid)); // ♥ favorite first, then by your ratings
+  const othersAll = byRating(ids.filter((id) => id !== vid)); // ♥ favorite first, then by your ratings
+  // Synced: only the videos that show this step get a card; the rest are named in one line.
+  const others = synced ? othersAll.filter((id) => refsIn(step, id).length) : othersAll;
+  const skipped = synced ? othersAll.filter((id) => !refsIn(step, id).length) : [];
+  const skipLine = skipped.length ? `<div class="muted bn-skip">Not in ${skipped.map((id) => `Video ${vNum(id)}`).join(", ")}</div>` : "";
+  const unread = jobVideosUnread();
+  const readMore = unread.length ? `<div class="bn-sync"><span class="muted">${unread.length} more video${unread.length === 1 ? "" : "s"} in this job ${unread.length === 1 ? "has" : "have"} no steps yet, so ${unread.length === 1 ? "it isn't" : "they aren't"} compared.</span>
+    <button data-bn="readmore">📋 Read ${unread.length === 1 ? "its" : "their"} steps</button></div>` : "";
   const vcount = (st) => ids.filter((id) => refsIn(st, id).length).length;
   const countTxt = (st) => (synced ? `<span class="muted nw">${vcount(st)} video${vcount(st) === 1 ? "" : "s"}</span>` : "");
 
@@ -207,9 +264,12 @@ function renderBench() {
       <div class="bn-title grow"><b>${title}</b><span class="muted"> · ${carTxt}</span></div>
       <button class="bn-pick" data-bn="list" aria-haspopup="dialog">${synced || !multi ? "Job step" : "Step"} ${i + 1} of ${steps.length} ▾</button>
       <span class="grow bn-sp"></span>
+      ${multi && !SHARE ? (benchSyncing ? `<button class="wide-only" disabled><span class="spinner"></span><span class="lbl"> Comparing…</span></button>`
+        : synced && !benchStale() ? `<button class="wide-only" data-bn="resync" title="Run the AI comparison again">🔄<span class="lbl"> Re-compare</span></button>`
+        : `<button class="primary wide-only" data-bn="sync">🔗 Compare ${ids.length}<span class="lbl"> videos</span></button>`) : ""}
       <button class="wide-only" data-bn="parts">🔩 ${partsTxt}</button>
       <button class="wide-only" data-bn="notes">📝 Notes</button>
-      ${item?.status === "fixed" ? `<span class="badge fixed wide-only">✅ Fixed</span>` : `<button class="wide-only" data-bn="fixed">✅ Fixed</button>`}
+      ${item?.status === "fixed" ? `<button class="wide-only" data-bn="status" title="Fixed. Tap to change">✅ Fixed ▾</button>` : `<button class="wide-only" data-bn="fixed">✅ Fixed</button>`}
       <button class="ghost" data-bn="menu" aria-label="More">⋯</button>
     </div>
     ${benchErr && !synced && !benchSyncing ? `<div class="alert bn-alert"><b>⚠</b><span>Couldn't match the videos (${esc(benchErr)}). Showing Video ${vNum(vid)}'s own steps. <button class="quiet" data-bn="sync">Try again</button></span></div>` : ""}
@@ -232,23 +292,24 @@ function renderBench() {
         ${fs.look_at ? `<div class="look">👀 ${esc(fs.look_at)}</div>` : ""}
         ${fs.warning ? `<div class="gotcha">⚠️ ${esc(fs.warning)}</div>` : ""}
         ${step.tools?.length ? `<div class="tags">${step.tools.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div>` : ""}
-        ${others.length ? `<div class="bn-others narrow-only">
+        ${othersAll.length ? `<div class="bn-others narrow-only">
           <div class="row"><b class="grow">Same step, other videos</b>${synced ? `<button class="quiet" data-bn="compare">Compare ›</button>` : ""}</div>
-          ${synced ? `<div class="bn-other-row">${others.map(otherCard).join("")}</div>` : syncCard()}</div>` : ""}
+          ${synced ? `<div class="bn-other-row">${others.map(otherCard).join("")}</div>${others.length ? "" : `<div class="muted">No other video shows this step.</div>`}${skipLine}` : syncCard()}</div>` : ""}
+        ${readMore ? `<div class="narrow-only">${readMore}</div>` : ""}
         <div class="bn-nav">
           <button class="big" data-go-step="${i - 1}" ${i === 0 ? "disabled" : ""}>${i === 0 ? "‹ Back" : `‹ Step ${i}`}</button>
           ${last ? `<button class="primary big" data-bn="finish">✓ Finish job</button>` : `<button class="primary big" data-next>Step ${i + 2} ›</button>`}
         </div>
       </section>
       <aside class="bn-side" aria-label="Same step, other videos">
-        ${others.length ? `<div class="row"><span class="muted grow">Same step, other videos</span>${synced ? `<button class="quiet" data-bn="compare">Compare</button>` : ""}</div>
-          ${synced ? `<div class="bn-side-list">${others.map(otherCard).join("")}</div>` : syncCard()}` : ""}
+        ${othersAll.length ? `<div class="row"><span class="muted grow">Same step, other videos</span>${synced ? `<button class="quiet" data-bn="compare">Compare</button>` : ""}</div>
+          ${synced ? `<div class="bn-side-list">${others.map(otherCard).join("")}</div>${others.length ? "" : `<div class="muted">No other video shows this step.</div>`}${skipLine}` : syncCard()}` : ""}
+          ${readMore}
         ${benchTools([step]).length ? `<div><b>🧰 Tools</b><div class="tags">${benchTools([step]).map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div></div>` : ""}
         <div class="row"><button data-bn="save">⭐ Save this photo</button></div>
       </aside>
     </div>
-    <button class="bn-drawer narrow-only" data-bn="drawer"><span class="grab"></span><span class="row"><b class="grow">🔩 ${partsTxt}</b><span class="muted">🧰 Tools · 📝 Notes</span></span></button>
-    <div id="sheet" class="hidden" role="dialog" aria-modal="true"></div>`;
+    <button class="bn-drawer narrow-only" data-bn="drawer"><span class="grab"></span><span class="row"><b class="grow">🔩 ${partsTxt}</b><span class="muted">🧰 Tools · 📝 Notes</span></span></button>`;
   wireBench(el, steps, { i, vid, f, step, stepList });
   el.querySelector(".bn-fr.on")?.scrollIntoView({ block: "nearest", inline: "center" });
   fetchMissing(ids.flatMap((id) => state.breakdowns[id].data.steps.map((_, k) => shotKey(id, k))), () => view === "bench" && renderBench());
@@ -298,6 +359,7 @@ function wireBench(el, steps, ctx = {}) {
     const a = n.dataset.bn;
     if (a === "back") return go("job");
     if (a === "sync" || a === "resync") return startSync();
+    if (a === "readmore") return readMoreVideos(n);
     if (a === "play") {
       if (n.dataset.swiped) return delete n.dataset.swiped;
       const s = vStep(vid, f);
@@ -322,6 +384,7 @@ function wireBench(el, steps, ctx = {}) {
           renderBench();
         }
       });
+    if (a === "status") { const it = state.library?.find((p) => p.id === state.currentId); return it && openMoveSheet(it); }
     if (a === "compare") return benchSynced() ? openCompare(steps, i) : startSync();
     if (a === "drawer" || a === "parts" || a === "notes") return openPartsSheet(a === "notes");
     if (a === "fixed" || a === "finish") {
@@ -336,9 +399,11 @@ function wireBench(el, steps, ctx = {}) {
       return save();
     }
     if (a === "menu") {
+      const item0 = state.library?.find((p) => p.id === state.currentId);
       const yt = `https://www.youtube.com/watch?v=${vid}&t=${Math.floor(vStep(vid, f)?.t || 0)}s`;
       return openSheet(`<div class="sheet-h"><h2 class="grow">Workbench</h2><button data-close aria-label="Close">✕</button></div>
         <div class="sheet-body bn-menu">
+          ${item0 ? `<button data-m="status">Status: ${esc(stageName(jobStage(item0)))} ▾</button>` : ""}
           <button data-m="job">📋 Job page: videos, parts, step photos</button>
           <button data-m="home">🏠 Home board</button>
           <a class="btnlike" href="${yt}" target="_blank" rel="noopener">▶ Video ${vNum(vid)} on YouTube at ${fmtTime(vStep(vid, f)?.t)} ↗</a>
@@ -350,6 +415,7 @@ function wireBench(el, steps, ctx = {}) {
         const m = ev.target.closest("[data-m]")?.dataset.m;
         if (!m) return;
         closeSheet();
+        if (m === "status") { closeSheet(); return openMoveSheet(item0); }
         if (m === "job") go("job");
         else if (m === "home") go("home");
         else if (m === "resync") startSync();
@@ -420,9 +486,14 @@ function openPartsSheet(focusNotes) {
   draw();
 }
 
+// One sheet for the whole app (Home, Job page and Workbench all use it).
 function openSheet(html, onClick) {
-  const sh = $("#sheet");
-  if (!sh) return;
+  let sh = $("#sheet");
+  if (!sh) {
+    sh = Object.assign(document.createElement("div"), { id: "sheet", className: "hidden" });
+    sh.setAttribute("role", "dialog"); sh.setAttribute("aria-modal", "true");
+    document.body.appendChild(sh);
+  }
   sh.innerHTML = `<div class="sheet-in">${html}</div>`;
   sh.classList.remove("hidden");
   sh.onclick = (e) => {
