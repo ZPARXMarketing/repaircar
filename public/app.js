@@ -76,8 +76,9 @@ async function uploadPhoto(k) {
 
 // Download photos this device doesn't have yet (from sync, or from a share link).
 const fetching = new Set();
+fetchMissing.tried = new Set();
 async function fetchMissing(keys, rerender) {
-  const missing = keys.filter((k) => !photos[k] && !fetching.has(k));
+  const missing = keys.filter((k) => !goodShot(k) && !fetching.has(k) && !fetchMissing.tried.has(k));
   if (!missing.length || !(SYNC || SHARE)) return;
   missing.forEach((k) => fetching.add(k));
   let got = 0;
@@ -85,11 +86,13 @@ async function fetchMissing(keys, rerender) {
     missing.map(async (k) => {
       try {
         const url = SHARE ? `/api/shared/${SHARE}/photo?k=${encodeURIComponent(k)}` : "/api/photo?k=" + encodeURIComponent(k);
+        fetchMissing.tried.add(k); // once per page load, so a photo the cloud doesn't have isn't asked for on every redraw
         const { data } = await req("GET", url);
+        if ((photos[k] || "").length >= (data || "").length) return;
         if (SHARE) photos[k] = data;
         else await photoPut(k, data, false);
         got++;
-      } catch {}
+      } catch {} finally { fetching.delete(k); }
     })
   );
   if (got) rerender();
@@ -642,10 +645,23 @@ async function photoPut(k, v, upload = true) {
   await idb("readwrite", (st) => st.put(v, k));
   if (upload) uploadPhoto(k);
 }
-async function photoDel(k) {
+// Removes a photo from this device. Only a deliberate removal (a video or a saved ⭐ photo you
+// deleted) also removes the cloud copy: another device may hold the only good one.
+async function photoDel(k, { cloud = false } = {}) {
   delete photos[k];
   await idb("readwrite", (st) => st.delete(k));
-  if (SYNC) req("DELETE", "/api/photo?k=" + encodeURIComponent(k)).catch(() => {});
+  if (cloud && SYNC) req("DELETE", "/api/photo?k=" + encodeURIComponent(k)).catch(() => {});
+}
+// A real photo, not a blank/failed capture (a black frame is ~1-2 KB as text; YouTube's small
+// preview frames are ~4-8 KB and count).
+const GOOD_SHOT = 2500;
+const goodShot = (k) => (photos[k] || "").length > GOOD_SHOT;
+// Save a new screenshot, unless the photo already there is clearly better (bigger). keepBetter=false
+// for a single-step retake: you asked for that one.
+async function shotPut(k, img, keepBetter = true) {
+  if (keepBetter && goodShot(k) && photos[k].length > img.length * 1.5) return false;
+  await photoPut(k, img);
+  return true;
 }
 async function loadPhotos() {
   const keys = (await idb("readonly", (st) => st.getAllKeys())) || [];
@@ -653,6 +669,29 @@ async function loadPhotos() {
   keys.forEach((k, i) => (photos[k] = vals[i]));
 }
 const shotKey = (vid, i) => `shot:${vid}:${i}`;
+// Ask the browser not to clear stored photos when space is short (iPad Safari can otherwise).
+try { navigator.storage?.persist?.(); } catch {}
+
+// Best copy wins, both ways: upload photos the cloud is missing (or only has a blank/smaller copy of),
+// and download cloud copies that are missing here or clearly better than this device's.
+async function syncPhotos() {
+  if (!SYNC) return;
+  let sizes;
+  try { ({ sizes } = await req("GET", "/api/photosizes")); } catch { return; }
+  const known = new Set();
+  const add = (snap) => Object.entries(snap?.breakdowns || {}).forEach(([vid, b]) => (b?.data?.steps || []).forEach((_, i) => known.add(shotKey(vid, i))));
+  add(state); (state.library || []).forEach((p) => add(p.snapshot));
+  let up = 0, down = 0;
+  for (const k of Object.keys(photos)) {
+    const mine = photos[k].length, theirs = sizes[k];
+    if (mine > GOOD_SHOT && (theirs == null || (theirs >= 0 && (theirs <= GOOD_SHOT || mine > theirs * 1.5)))) { await uploadPhoto(k); up++; }
+  }
+  await Promise.all([...known].filter((k) => sizes[k] > GOOD_SHOT && (!goodShot(k) || sizes[k] > photos[k].length * 1.5)).map(async (k) => {
+    try { const { data } = await req("GET", "/api/photo?k=" + encodeURIComponent(k)); await photoPut(k, data, false); down++; } catch {}
+  }));
+  if (down) renderAll();
+  if (up || down) console.log(`photos: ${up} uploaded, ${down} downloaded`);
+}
 
 /* ---------------- your ratings ★ and favorite ♥ ----------------
    state.rate = {videoId: {video: 1-5, shots: 1-5}}   (0 or missing = not rated). Saved with the job.
@@ -841,7 +880,7 @@ function refreshJobRates() {
 async function removeVideo(id) {
   if (!confirm("Remove this video and its step photos? (Saved ⭐ photos stay.)")) return;
   const n = state.breakdowns[id].data.steps?.length || 0;
-  for (let i = 0; i < n; i++) await photoDel(shotKey(id, i));
+  for (let i = 0; i < n; i++) await photoDel(shotKey(id, i), { cloud: true });
   delete state.breakdowns[id];
   if (state.rate) delete state.rate[id];
   if (state.fav === id) state.fav = null;
@@ -1241,7 +1280,7 @@ function openSaved(k) {
           if (n === null) return;
           x.note = n; save(); renderSaved(); openSaved(k);
         } else if (e.target.dataset.del !== undefined && confirm("Delete this saved photo?")) {
-          items.splice(k, 1); await photoDel("saved:" + x.id); save(); renderSaved();
+          items.splice(k, 1); await photoDel("saved:" + x.id, { cloud: true }); save(); renderSaved();
           $("#lightbox").classList.add("hidden");
         }
       },
@@ -1503,8 +1542,8 @@ async function cloudShots(vid, { btn = null, only = null } = {}) {
       if (!r) img = top[Math.floor(top.length / 2)].full; // AI check unavailable: the frame at the step's time
       else if (r.best && top[r.best - 1]) { img = top[r.best - 1].full; s.box = r.box; }
       else { s.miss = true; unclear++; }
-      if (img) { await photoPut(key, img); made++; }
-      else if (s.miss && photos[key]) await photoDel(key);
+      if (img) { await shotPut(key, img, only?.length !== 1); made++; }
+      // no clear view: keep whatever photo the step already has (it may be the only good copy)
     }
     save();
     delete capFail[vid];
@@ -1589,8 +1628,8 @@ async function captureVideo(vid, { btn = null, only = null } = {}) {
         else if (r.best) { img = top[r.best - 1].full; s.box = r.box; if (r.ui) withUi++; }
         else { s.miss = true; unclear++; }
       } else failed.push(i);
-      if (img) { await photoPut(key, img); made++; }
-      else if (photos[key]) await photoDel(key); // drop a bad old photo
+      if (img) { await shotPut(key, img, only?.length !== 1); made++; }
+      // no new photo (unclear or the video didn't play): keep the old one
     }
     save();
 
@@ -1742,6 +1781,7 @@ async function boot() {
     }
     for (const k of pending) uploadPhoto(k);
     renderAll();
+    syncPhotos();
   } catch (e) {
     if (e.status === 401) {
       localStorage.removeItem("appPassword");

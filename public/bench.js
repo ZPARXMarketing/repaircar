@@ -153,7 +153,7 @@ function shownVid(step) {
 }
 
 // A real screenshot for this video step? (Tiny data URLs are blank captures, so they don't count.)
-const hasShot = (vid, s) => (photos[shotKey(vid, s)] || "").length > 5000;
+const hasShot = (vid, s) => goodShot(shotKey(vid, s));
 
 // Small spots (frame strip, other videos) only show real screenshots: no photo -> no image at all.
 // The big spot shows a compact "No photo" card instead of a dimmed or broken picture.

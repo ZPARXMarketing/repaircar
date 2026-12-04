@@ -88,6 +88,31 @@ async function storage(env, request, url) {
       return json({ updatedAt: doc.updatedAt });
     }
   }
+  // Size of every photo in the cloud, so each device can upload what the cloud lacks (or has only a
+  // tiny copy of) and download better copies than its own. Sizes ride along as KV metadata.
+  if (url.pathname === "/api/photosizes" && m === "GET") {
+    const sizes = {};
+    const unknown = [];
+    let cursor;
+    do {
+      const page = await env.STORE.list({ prefix: "photo:", cursor });
+      for (const k of page.keys) {
+        const key = k.name.slice(6);
+        if (k.metadata?.n) sizes[key] = k.metadata.n;
+        else unknown.push(key);
+      }
+      cursor = page.list_complete ? null : page.cursor;
+    } while (cursor);
+    // older photos have no size yet: read them once and store it (a few at a time per call)
+    await Promise.all(unknown.slice(0, 50).map(async (key) => {
+      const v = await env.STORE.get("photo:" + key);
+      if (!v) return;
+      sizes[key] = v.length;
+      await env.STORE.put("photo:" + key, v, { metadata: { n: v.length } });
+    }));
+    unknown.slice(50).forEach((key) => (sizes[key] = -1)); // size not known yet
+    return json({ sizes });
+  }
   if (url.pathname === "/api/photo") {
     const k = url.searchParams.get("k") || "";
     if (!PHOTO_KEY.test(k)) return json({ error: "Bad photo key" }, 400);
@@ -98,7 +123,7 @@ async function storage(env, request, url) {
     if (m === "PUT") {
       const { data } = await request.json();
       if (!/^data:image\/(jpeg|png|webp);base64,/.test(data || "")) return json({ error: "Bad image" }, 400);
-      await env.STORE.put("photo:" + k, data);
+      await env.STORE.put("photo:" + k, data, { metadata: { n: data.length } });
       return json({ ok: true });
     }
     if (m === "DELETE") {
@@ -157,10 +182,10 @@ async function llm(env, messages, opts = {}) {
   }
 }
 
-async function llmOnce(env, messages, { model, jsonMode = true, maxTokens = 4000 } = {}) {
+async function llmOnce(env, messages, { model, jsonMode = true, maxTokens = 4000, timeout = 60000 } = {}) {
   const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
     method: "POST",
-    signal: AbortSignal.timeout(60000),
+    signal: AbortSignal.timeout(timeout),
     headers: {
       authorization: `Bearer ${env.OPENROUTER_API_KEY}`,
       "content-type": "application/json",
@@ -372,15 +397,21 @@ Rules:
 // so the Workbench can show "step 3" from every video at its own timestamp. Text-only (cheap).
 // In:  {car, job, videos:[{id, title, channel, steps:[{t, title, detail}]}]}
 // Out: {steps:[{title, detail, tools:[], refs:[{vid, s (index into that video's steps), tip}]}]}
-async function jobSteps(env, { car, job = "", videos = [] }) {
-  const clip = (x, n) => String(x || "").slice(0, n);
-  videos = (Array.isArray(videos) ? videos : [])
+const MAX_STEPS = 60; // per video
+
+async function jobSteps(env, body) {
+  const vids = (Array.isArray(body.videos) ? body.videos : [])
     .filter((v) => /^[\w-]{11}$/.test(v?.id || "") && Array.isArray(v.steps) && v.steps.length)
     .slice(0, 8);
-  if (videos.length < 2) throw new Error("Need at least 2 videos with steps");
+  if (vids.length < 2) throw new Error("Need at least 2 videos with steps");
+  return aiJobSteps(env, { ...body, videos: vids }); // on failure the app matches by step names itself
+}
+
+async function aiJobSteps(env, { car, job = "", videos = [] }) {
+  const clip = (x, n) => String(x || "").slice(0, n);
   const listing = videos
     .map((v, vi) => `Video ${vi + 1}: "${clip(v.title, 120)}" (${clip(v.channel, 60)})\n` +
-      v.steps.slice(0, 40).map((s, si) => `  ${si + 1}. [${Math.round(Number(s.t) || 0)}s] ${clip(s.title, 100)} – ${clip(s.detail, 220)}`).join("\n"))
+      v.steps.slice(0, MAX_STEPS).map((s, si) => `  ${si + 1}. [${Math.round(Number(s.t) || 0)}s] ${clip(s.title, 100)} – ${clip(s.detail, 220)}`).join("\n"))
     .join("\n\n");
   const out = await llm(env, [
     {
@@ -398,7 +429,7 @@ Rules:
 - 5-25 job steps. Only use video and step numbers from the list.`,
     },
     { role: "user", content: `Vehicle: ${carString(car)}\nJob: ${clip(job, 200)}\n\n${listing}` },
-  ], { maxTokens: 16000 }); // 4-8 videos of refs is long; 6000 cut it off mid-JSON
+  ], { maxTokens: 16000, timeout: 100000 }); // 4-8 videos of refs is long; 6000 cut it off mid-JSON. 60s timed out.
 
   // Numbers can come back as "2", "Video 2" or "V2": take the digits.
   const num = (x) => Number(String(x ?? "").match(/\d+/)?.[0] ?? NaN);
@@ -407,7 +438,7 @@ Rules:
     .map((st) => {
       const refs = (Array.isArray(st?.refs) ? st.refs : [])
         .map((r) => ({ vi: num(r?.v ?? r?.video) - 1, si: num(r?.s ?? r?.step) - 1, tip: clip(r?.tip, 80) }))
-        .filter(({ vi, si }) => videos[vi] && si >= 0 && si < Math.min(40, videos[vi].steps.length))
+        .filter(({ vi, si }) => videos[vi] && si >= 0 && si < Math.min(MAX_STEPS, videos[vi].steps.length))
         .filter(({ vi, si }) => !used.has(`${vi}:${si}`) && used.add(`${vi}:${si}`))
         .map(({ vi, si, tip }) => ({ vid: videos[vi].id, s: si, tip }));
       return {
@@ -422,7 +453,7 @@ Rules:
 
   // Second look: one pass tends to leave many of the other videos' steps out. Ask once where each
   // leftover step goes (or that it fits none), so "Same step, other videos" isn't mostly "not shown".
-  const left = videos.flatMap((v, vi) => v.steps.slice(0, 40).map((st, si) => ({ vi, si, st })).filter(({ vi, si }) => !used.has(`${vi}:${si}`)));
+  const left = videos.flatMap((v, vi) => v.steps.slice(0, MAX_STEPS).map((st, si) => ({ vi, si, st })).filter(({ vi, si }) => !used.has(`${vi}:${si}`)));
   if (left.length) {
     try {
       const more = await llm(env, [
@@ -436,20 +467,35 @@ Return ONLY JSON: {"place":[{"v":video number,"s":step number,"j":job step numbe
           content: `Vehicle: ${carString(car)}\nJob: ${clip(job, 200)}\n\nJob steps:\n${steps.map((st, k) => `${k + 1}. ${st.title} – ${st.detail}`).join("\n")}\n\nNot placed yet:\n${left
             .slice(0, 120).map(({ vi, si, st }) => `Video ${vi + 1} step ${si + 1}: ${clip(st.title, 100)} – ${clip(st.detail, 160)}`).join("\n")}`,
         },
-      ], { maxTokens: 8000 });
+      ], { maxTokens: 8000, timeout: 90000 });
       const ok = new Set(left.map(({ vi, si }) => `${vi}:${si}`));
       for (const p of Array.isArray(more.place) ? more.place : []) {
         const vi = num(p?.v) - 1, si = num(p?.s) - 1, j = num(p?.j) - 1;
         const k = `${vi}:${si}`;
-        if (!ok.has(k) || used.has(k) || !steps[j]) continue;
+        if (!ok.has(k) || used.has(k)) continue;
+        if (j === -1) { used.add(k); continue; } // 0 = intro / talking / another job: skip it on purpose
+        if (!steps[j]) continue;
         used.add(k);
         steps[j].refs.push({ vid: videos[vi].id, s: si, tip: "" });
       }
-      const order = (r) => videos.findIndex((v) => v.id === r.vid) * 1000 + r.s;
-      steps.forEach((st) => st.refs.sort((a, b) => order(a) - order(b)));
-    } catch {} // the first pass still stands
+    } catch {} // the first pass still stands; the leftovers are kept below
   }
-  return { steps };
+
+  // Nothing goes missing: a step the AI didn't place anywhere (and didn't call intro/talk) becomes its
+  // own job step, right after the job step holding that video's step before it.
+  videos.forEach((v, vi) => {
+    for (let si = 0; si < Math.min(MAX_STEPS, v.steps.length); si++) {
+      if (used.has(`${vi}:${si}`)) continue;
+      used.add(`${vi}:${si}`);
+      let at = -1;
+      for (let p = si - 1; p >= 0 && at < 0; p--) at = steps.findIndex((st) => st.refs.some((r) => r.vid === v.id && r.s === p));
+      const st = v.steps[si];
+      steps.splice(at + 1, 0, { title: clip(st.title, 100), detail: clip(st.detail, 500), tools: [], refs: [{ vid: v.id, s: si, tip: "" }] });
+    }
+  });
+  const order = (r) => videos.findIndex((v) => v.id === r.vid) * 1000 + r.s;
+  steps.forEach((st) => st.refs.sort((a, b) => order(a) - order(b)));
+  return { steps: steps.filter((st) => st.title) };
 }
 
 /* ----------------------------- YouTube search ----------------------------- */
