@@ -380,3 +380,11 @@ button.bn-rate { flex: none; font-size: 1em; white-space: nowrap; }
 .login { width: min(420px, 100%); padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-2); }
 .login input { min-height: var(--target-min); font-size: 1em; }
 .login-err { color: var(--danger, var(--warning)); font-weight: 600; min-height: 1.2em; }
+/* A step's photos as a strip you scroll left/right (📸 Snap frame adds to it) */
+.shot-strip { display: flex; width: 100%; height: 100%; overflow-x: auto; scroll-snap-type: x mandatory; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+.shot-strip::-webkit-scrollbar { display: none; }
+.ss-item { position: relative; flex: 0 0 100%; height: 100%; scroll-snap-align: start; }
+.ss-item img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.shot .ss-count { position: absolute; left: 4px; bottom: 4px; padding: 0 8px; border-radius: var(--radius-pill); background: rgba(0,0,0,.75); color: #fff; font-size: .75em; font-weight: 600; pointer-events: none; }
+.bn-extra { display: flex; align-items: center; gap: var(--space-1); overflow-x: auto; padding: var(--space-1) 0; }
+.bn-extra .bn-fr { width: 88px; height: 50px; }
