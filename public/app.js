@@ -447,9 +447,9 @@ function videoBtn(v, si, i) {
     : `<button class="primary" ${at}>📸 Fetch screenshots</button>`;
   const steps = b.data.steps || [];
   const got = steps.filter((_, k) => photos[shotKey(v.id, k)]).length;
-  if (canCapture() && steps.length && got < steps.length && !steps.every((s, k) => photos[shotKey(v.id, k)] || s.miss))
+  if (!SHARE && steps.length && got < steps.length && !steps.every((s, k) => photos[shotKey(v.id, k)] || s.miss))
     return `<button class="primary" ${at} data-shots>${capFail[v.id] ? "↻ Retry screenshots" : got ? `📸 Fetch ${steps.length - got} more screenshots` : "📸 Take the screenshots"}</button><button ${at}>📋 Steps</button>`;
-  return `<button ${at}>📋 Open steps ✔${got ? ` · ${got} 📸` : ""}</button>${canCapture() && steps.length ? `<button ${at} data-shots>↻ Re-fetch screenshots</button>` : ""}`;
+  return `<button ${at}>📋 Open steps ✔${got ? ` · ${got} 📸` : ""}</button>${steps.length && !SHARE ? `<button ${at} data-shots>↻ Re-fetch screenshots</button>` : ""}`;
 }
 
 function renderVideos() {
@@ -478,7 +478,7 @@ function renderVideos() {
   el.querySelectorAll("[data-break]").forEach((b) => (b.onclick = () => {
     const [si, i] = b.dataset.break.split(":").map(Number);
     const v = sets[si].videos[i];
-    if (b.dataset.shots !== undefined) return captureVideo(v.id); // steps are ready: take the screenshots
+    if (b.dataset.shots !== undefined) return reshoot(v.id, null, b); // steps are ready: take the screenshots
     state.problem = (state.diagnosis?.problems || []).find((p) => p.name === sets[si].problem) || { name: sets[si].problem };
     getBreakdown(v, b);
   }));
@@ -739,7 +739,7 @@ async function getBreakdown(video, btn) {
     renderParts();
     renderBreakdown();
     ($(".banner") || $("#breakdown")).scrollIntoView({ behavior: "smooth", block: "center" });
-    if ($(".banner")) toast("Steps ready ✔ – now tap “📸 Take the screenshots”", 6000);
+    setTimeout(() => cloudShots(video.id)); // straight on to the screenshots: nothing to tap
     if (/failed|estimates/i.test(data.source || "")) toast("The AI couldn't watch this video, so steps and times are estimates from its description.", 8000);
   }, { timer: true, task: `🤖 Reading steps: ${video.title}`, retry: () => { state.problem = problem; getBreakdown(video, null); } });
 }
@@ -766,17 +766,16 @@ function renderBreakdown() {
     }).join("")}</div>
     <div><h3>${esc(v.title)}</h3><div class="muted">${esc(b.overview)} (${esc(b.source)})</div></div>
     ${rateHtml(v.id)}
-    ${cap ? `
-      <div class="banner">
+    <div class="banner">
         <div><b>📸 ${!nPhotos ? "This video has no screenshots yet" : missing.length ? `${missing.length} of ${(b.steps || []).length} steps have no screenshot` : `All ${nPhotos} steps have a screenshot`}</b><br><span class="muted">${nPhotos
           ? "Bad or missing ones? Fetch them again here, or tap <b>↻ Retake</b> on one step below."
-          : "Click, then pick <b>this tab</b> in the popup and hit Share. It jumps through the video and picks the clearest shot of each step (a few minutes). Keep this tab open."}</span>${failNote}</div>
+          : "Pulls a frame for each step from YouTube and lets the AI pick the clearest one. Works on any device."}${cap ? " <b>🖥 Sharper</b> records this tab instead: bigger photos, takes a few minutes." : ""}</span>${failNote}</div>
         <div class="row">
-          ${missing.length && nPhotos ? `<button class="primary" id="captureMissing">↻ Fetch the ${missing.length} missing</button>` : ""}
-          <button class="${missing.length && nPhotos ? "" : "primary"}" id="captureAll">${capFail[v.id] && !nPhotos ? "↻ Retry screenshots" : nPhotos ? "↻ Re-fetch all screenshots" : "📸 Fetch screenshots"}</button>
+          ${missing.length && nPhotos ? `<button class="primary" id="cloudMissing">↻ Fetch the ${missing.length} missing</button>` : ""}
+          <button class="${missing.length && nPhotos ? "" : "primary"}" id="cloudAll">${capFail[v.id] && !nPhotos ? "↻ Retry screenshots" : nPhotos ? "↻ Re-fetch all screenshots" : "📸 Fetch screenshots"}</button>
+          ${cap ? `<button class="quiet" id="captureAll" title="Records this tab: pick it in the share popup">🖥 Sharper (this computer)</button>` : ""}
         </div>
-      </div>` : ""}
-    ${!cap ? `<p class="muted">On a phone: tap any step picture to play that exact moment. For real screenshots, open this on a computer once.</p>` : ""}
+      </div>
     <div class="player-wrap"><div class="player"><div id="yt"></div></div>
       <div class="muted" style="text-align:right;margin-top:var(--space-1)">Video not loading? <a href="https://www.youtube.com/watch?v=${v.id}" target="_blank" rel="noopener">Open on YouTube ↗</a></div></div>
     <div class="row">
@@ -797,7 +796,7 @@ function renderBreakdown() {
           <div class="row" style="margin-top:var(--space-2)">
             <button data-seek="${s.t}">▶ Play from here</button>
             <button data-save="${i}">⭐ Save</button>
-            ${cap ? `<button data-retake="${i}" title="Take this step's screenshot again">↻ Retake</button>` : ""}
+            ${SHARE ? "" : `<button data-retake="${i}" title="Get this step's screenshot again">↻ Retake</button>`}
             ${photos[shotKey(v.id, i)] ? `<button data-dl="${i}">⬇ Download</button>` : ""}
           </div>
         </div>
@@ -815,8 +814,9 @@ function renderBreakdown() {
   el.querySelectorAll("[data-dl]").forEach((n) => (n.onclick = () => download(photos[shotKey(v.id, +n.dataset.dl)], `${v.title} - step ${+n.dataset.dl + 1}`)));
   $("#askVideo").onclick = () => askBox($("#askVideoBox"), active().problem, `Watching video "${v.title}". Steps: ${(b.steps || []).map((s) => s.title).join("; ")}`);
   if ($("#captureAll")) $("#captureAll").onclick = (e) => captureVideo(v.id, { btn: e.currentTarget });
-  el.querySelectorAll("[data-retake]").forEach((n) => (n.onclick = () => captureVideo(v.id, { btn: n, only: [+n.dataset.retake] })));
-  if ($("#captureMissing")) $("#captureMissing").onclick = (e) => captureVideo(v.id, { btn: e.currentTarget, only: missing });
+  el.querySelectorAll("[data-retake]").forEach((n) => (n.onclick = () => reshoot(v.id, [+n.dataset.retake], n)));
+  if ($("#cloudAll")) $("#cloudAll").onclick = (e) => cloudShots(v.id, { btn: e.currentTarget });
+  if ($("#cloudMissing")) $("#cloudMissing").onclick = (e) => cloudShots(v.id, { btn: e.currentTarget, only: missing });
   if ($("#snapNow")) $("#snapNow").onclick = snapNow;
   makePlayer(v.id);
   // photos made on another device: download them, then just swap the pictures in (keeps the player running)
@@ -1460,6 +1460,63 @@ async function pickFrame(step, top) {
       frames: top.map((s) => s.small),
     }, { timeout: 45000 });
   } catch { return null; }
+}
+
+// Screenshots without a computer (the default, any device): the server sends YouTube's own preview
+// frames around each step's time, the AI picks the one that shows the part best. Smaller than a
+// screen capture (about 320 px wide) but needs nothing from you. 🖥 Sharper uses captureVideo below.
+const loadImg = (src) => new Promise((ok, bad) => { const im = new Image(); im.onload = () => ok(im); im.onerror = () => bad(new Error("bad image")); im.src = src; });
+async function cloudShots(vid, { btn = null, only = null } = {}) {
+  const entry = state.breakdowns?.[vid];
+  if (!entry) return toast("Open that video's steps first");
+  const { video: v, data: b } = entry;
+  const steps = b.steps || [];
+  const todo = (only?.length ? only : steps.map((_, i) => i)).filter((i) => steps[i]);
+  if (!todo.length) return;
+  await busy(btn, "Getting screenshots…", async (task) => {
+   try {
+    task.set("Getting frames from YouTube");
+    const sb = await api("/api/storyboard", { video: vid, times: todo.map((i) => steps[i].t || 0) }, { timeout: 60000 });
+    const sheets = {};
+    await Promise.all(Object.entries(sb.sheets || {}).map(async ([n, src]) => { try { sheets[n] = await loadImg(src); } catch {} }));
+    const cut = (f) => {
+      const im = sheets[f.sheet];
+      if (!im) return null;
+      const c = document.createElement("canvas");
+      c.width = sb.w; c.height = sb.h;
+      c.getContext("2d").drawImage(im, f.col * sb.w, f.row * sb.h, sb.w, sb.h, 0, 0, sb.w, sb.h);
+      return isBlank(c) ? null : { at: f.at, full: c.toDataURL("image/jpeg", 0.92), small: c.toDataURL("image/jpeg", 0.85) };
+    };
+    const jobs = todo.map((i, n) => {
+      const top = (sb.frames?.[n] || []).map(cut).filter(Boolean);
+      return { i, top, pick: top.length ? pickFrame(steps[i], top) : null };
+    });
+    let made = 0, unclear = 0;
+    for (const [n, { i, top, pick }] of jobs.entries()) {
+      task.set(`AI picking photos · ${n + 1} of ${jobs.length}`);
+      const s = steps[i], key = shotKey(vid, i);
+      delete s.miss;
+      if (!top.length) continue;
+      const r = await pick;
+      let img = null;
+      if (!r) img = top[Math.floor(top.length / 2)].full; // AI check unavailable: the frame at the step's time
+      else if (r.best && top[r.best - 1]) { img = top[r.best - 1].full; s.box = r.box; }
+      else { s.miss = true; unclear++; }
+      if (img) { await photoPut(key, img); made++; }
+      else if (s.miss && photos[key]) await photoDel(key);
+    }
+    save();
+    delete capFail[vid];
+    if (!made && !unclear) throw new Error("YouTube sent no usable frames for this video");
+    toast(`${made} screenshot${made === 1 ? "" : "s"} saved ✔${unclear ? ` – ${unclear} step(s) had no clear view, so they keep a ▶ button` : ""}`, 6000);
+   } catch (e) {
+    capFail[vid] = e.message;
+    throw e;
+   } finally {
+    if (state.breakdowns?.[vid]) { renderBreakdown(); renderVideos(); }
+    if (view === "bench") renderBench();
+   }
+  }, { task: `📸 Screenshots: ${v.title}${only?.length === 1 ? ` (step ${only[0] + 1})` : ""}`, retry: () => cloudShots(vid, { only }) });
 }
 
 // Take the screenshots for one video (only = just those step numbers, e.g. a retry of the ones

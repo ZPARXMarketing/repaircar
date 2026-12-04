@@ -6,6 +6,7 @@
 //   POST /api/pickframe  -> which of a few candidate screenshots best shows a step's part (+ box)
 //   POST /api/ask        -> free-form follow-up question
 //   POST /api/prices     -> estimated price range per part (AI estimate, no live store prices)
+//   POST /api/storyboard -> real frames of a YouTube video at given times (YouTube's storyboard images, no AI)
 //   POST /api/jobsteps   -> one shared "Job steps" list matched across several videos' steps (Workbench sync)
 //   GET  /api/config     -> whether a password is required / sync is on
 //   GET|PUT /api/sync, GET|PUT|DELETE /api/photo, POST /api/share  -> cloud sync (KV)
@@ -58,6 +59,8 @@ export default {
           return json(await prices(env, body));
         case "/api/jobsteps":
           return json(await jobSteps(env, body));
+        case "/api/storyboard":
+          return json(await storyboard(body));
         default:
           return json({ error: "Not found" }, 404);
       }
@@ -715,4 +718,83 @@ async function videoMeta(videoId) {
     meta.lengthSeconds = Number((html.match(/"lengthSeconds":"(\d+)"/) || [])[1] || 0);
   } catch {}
   return meta;
+}
+
+/* ----------------------------- storyboard frames (screenshots without a computer) -----------------------------
+   YouTube keeps "storyboard" sprite sheets for every video: small real frames every few seconds (the
+   pictures you see when you hover the progress bar). We read the video's storyboard spec, then return the
+   sheets that hold the frames around each step's time. The browser cuts the frames out. Works on any device.
+   spec = "<url with $L and $N>|<level>|<level>…", level = "w#h#count#cols#rows#interval_ms#name#sigh"      */
+
+const YT_HEADERS = {
+  "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+  "accept-language": "en-US,en;q=0.9",
+  cookie: "CONSENT=YES+cb; SOCS=CAI",
+};
+
+async function storyboardSpec(id) {
+  // 1) the watch page
+  try {
+    const html = await (await fetch(`https://www.youtube.com/watch?v=${id}&hl=en`, { headers: YT_HEADERS })).text();
+    const m = html.match(/"playerStoryboardSpecRenderer":\{"spec":"((?:[^"\\]|\\.)*)"/);
+    if (m) return JSON.parse(`"${m[1]}"`);
+  } catch {}
+  // 2) YouTube's own player API
+  const r = await fetch("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", {
+    method: "POST",
+    headers: { ...YT_HEADERS, "content-type": "application/json" },
+    body: JSON.stringify({ videoId: id, context: { client: { clientName: "WEB", clientVersion: "2.20241126.01.00", hl: "en" } } }),
+  });
+  const j = await r.json().catch(() => ({}));
+  const spec = j?.storyboards?.playerStoryboardSpecRenderer?.spec;
+  if (!spec) throw new Error("YouTube didn't share this video's preview frames");
+  return spec;
+}
+
+function parseSpec(spec) {
+  const [base, ...parts] = spec.split("|");
+  const levels = parts.map((p, L) => {
+    const [w, h, count, cols, rows, interval, name, sigh] = p.split("#");
+    return { L, w: +w, h: +h, count: +count, cols: +cols, rows: +rows, interval: +interval, name, sigh };
+  }).filter((x) => x.w && x.count && x.cols && x.rows && x.interval > 0 && x.name);
+  if (!levels.length) throw new Error("No preview frames for this video");
+  const lv = levels.sort((a, b) => b.w - a.w)[0]; // the biggest frames
+  const sheetUrl = (n) => {
+    let u = base.replace("$L", String(lv.L)).replace("$N", lv.name.replace("$M", String(n)));
+    if (lv.sigh) u += (u.includes("?") ? "&" : "?") + "sigh=" + encodeURIComponent(lv.sigh);
+    return u;
+  };
+  return { ...lv, sheetUrl };
+}
+
+function b64(buf) {
+  const bytes = new Uint8Array(buf);
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+async function storyboard({ video, times } = {}) {
+  if (!/^[\w-]{11}$/.test(video || "")) throw new Error("Bad video id");
+  if (!Array.isArray(times) || !times.length || times.length > 60) throw new Error("Send 1-60 times");
+  const sb = parseSpec(await storyboardSpec(video));
+  const per = sb.cols * sb.rows;
+  const sec = sb.interval / 1000;
+  // up to 3 candidate frames per time: just before, at, just after
+  const frames = times.map((t) => {
+    const at = Math.max(0, Number(t) || 0);
+    const mid = Math.min(sb.count - 1, Math.floor(at / sec));
+    return [...new Set([mid - 1, mid, mid + 1].map((k) => Math.max(0, Math.min(sb.count - 1, k))))].map((k) => ({
+      sheet: Math.floor(k / per), col: (k % per) % sb.cols, row: Math.floor((k % per) / sb.cols), at: +(k * sec).toFixed(1),
+    }));
+  });
+  const need = [...new Set(frames.flat().map((f) => f.sheet))];
+  if (need.length > 40) throw new Error("Too many frames at once");
+  const sheets = {};
+  await Promise.all(need.map(async (n) => {
+    const r = await fetch(sb.sheetUrl(n), { headers: { "user-agent": YT_HEADERS["user-agent"] } });
+    if (r.ok && (r.headers.get("content-type") || "").startsWith("image/")) sheets[n] = "data:image/jpeg;base64," + b64(await r.arrayBuffer());
+  }));
+  if (!Object.keys(sheets).length) throw new Error("Couldn't download the preview frames");
+  return { w: sb.w, h: sb.h, interval: sb.interval, frames, sheets };
 }
