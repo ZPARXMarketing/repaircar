@@ -388,3 +388,9 @@ button.bn-rate { flex: none; font-size: 1em; white-space: nowrap; }
 .shot .ss-count { position: absolute; left: 4px; bottom: 4px; padding: 0 8px; border-radius: var(--radius-pill); background: rgba(0,0,0,.75); color: #fff; font-size: .75em; font-weight: 600; pointer-events: none; }
 .bn-extra { display: flex; align-items: center; gap: var(--space-1); overflow-x: auto; padding: var(--space-1) 0; }
 .bn-extra .bn-fr { width: 88px; height: 50px; }
+/* Which step the playing video is on */
+.now-step { margin: var(--space-1) 0; padding: var(--space-1) var(--space-2); border-radius: var(--radius-md); border: 2px solid var(--line); min-height: 1.5em; }
+.now-step:empty { display: none; }
+/* Editing a step by hand */
+.step-edit { display: grid; gap: var(--space-1); }
+.step-edit input, .step-edit textarea { width: 100%; }

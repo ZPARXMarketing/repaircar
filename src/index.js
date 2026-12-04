@@ -72,6 +72,8 @@ export default {
           return json(await prices(env, body));
         case "/api/jobsteps":
           return json(await jobSteps(env, body));
+        case "/api/stepinfo":
+          return json(await stepInfo(env, body));
         default:
           return json({ error: "Not found" }, 404);
       }
@@ -86,7 +88,9 @@ export default {
    photo:<key>     -> image data URL
    share:<token>   -> library project id                                         */
 
-const PHOTO_KEY = /^(shot:[\w-]{11}:\d+(:x\w{1,20})?|saved:[\w]+)$/; // :x… = extra photos of a step (📸 Snap frame)
+// shot:<video>:<step>[:x<id>]: <step> is the step's number when it was made, or n<id> for a step you
+// added yourself; :x… = extra photos of a step (📸 Snap frame)
+const PHOTO_KEY = /^(shot:[\w-]{11}:(\d+|n\w{1,20})(:x\w{1,20})?|saved:[\w]+)$/;
 
 async function storage(env, request, url) {
   const m = request.method;
@@ -730,6 +734,37 @@ async function breakdown(env, { videoId, car, problem, length = "", deep = true 
       .sort((a, b) => a.t - b.t);
   }
   return { ...result, source, meta };
+}
+
+/* ----------------------------- fill in a step you added yourself ----------------------------- */
+// You type what the step is ("spray down brake assembly"); the video model watches the video and finds
+// when it happens, with the details. Falls back to the description/chapters when the video can't be watched.
+const clipS = (x, n) => String(x || "").slice(0, n);
+async function stepInfo(env, { videoId, car, problem, title = "", t = null, before = "", after = "" }) {
+  if (!/^[\w-]{11}$/.test(videoId || "")) throw new Error("Bad video id");
+  title = clipS(title, 200);
+  if (!title) throw new Error("Type what the step is first");
+  const ask = `You are a master mechanic. A user is following this repair video and added their own step:
+"${title}"
+Vehicle: ${carString(car)}
+Repair: ${problem?.name || problem || ""}
+${Number.isFinite(+t) && t != null ? `They think it happens around ${Math.round(+t)} seconds in.\n` : ""}${before ? `The step before it: ${clipS(before, 200)}\n` : ""}${after ? `The step after it: ${clipS(after, 200)}\n` : ""}
+Find where the video shows this step. Return ONLY JSON:
+{"t": seconds into the video where this step starts (integer), or null if the video never shows it,
+ "title": "short step title (keep the user's meaning)",
+ "detail": "what to do, as the video shows it (1-3 sentences)",
+ "look_at": "exactly what is on screen at t: which bolt/part, where",
+ "warning": "a gotcha the video mentions, or empty"}`;
+  let r, source;
+  try { r = await videoLlm(env, ask, `https://www.youtube.com/watch?v=${videoId}`); source = "watched the video"; }
+  catch (e) {
+    const meta = await videoMeta(videoId);
+    r = await llm(env, [{ role: "system", content: "You cannot see the video; estimate from its chapters and description. Return ONLY JSON." },
+      { role: "user", content: `${ask}\n\nVideo title: ${meta.title}\nLength: ${meta.lengthSeconds}s\nChapters:\n${meta.chapters.join("\n") || "(none)"}\nDescription:\n${meta.description}` }], { maxTokens: 1500 });
+    source = `estimate (${clipS(e.message, 60)})`;
+  }
+  const tt = r?.t == null || !Number.isFinite(+r.t) ? null : Math.max(0, Math.round(+r.t));
+  return { t: tt, title: clipS(r?.title || title, 120), detail: clipS(r?.detail || "", 600), look_at: clipS(r?.look_at || "", 300), warning: clipS(r?.warning || "", 300), source };
 }
 
 /* ----------------------------- pick the best screenshot for a step ----------------------------- */
