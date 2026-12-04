@@ -282,7 +282,8 @@ function renderBench() {
   const readMore = unread.length ? `<div class="bn-sync"><span class="muted">${unread.length} more video${unread.length === 1 ? "" : "s"} in this job ${unread.length === 1 ? "has" : "have"} no steps yet, so ${unread.length === 1 ? "it isn't" : "they aren't"} compared.</span>
     <button data-bn="readmore">📋 Read ${unread.length === 1 ? "its" : "their"} steps</button></div>` : "";
   // Every screenshot of this job step, from every video that shows it (current video first).
-  const views = [vid, ...othersAll].flatMap((id) => refsIn(step, id).filter((r) => hasShot(id, r.s)).map((r) => [id, r.s]));
+  const views = [vid, ...othersAll].flatMap((id) => refsIn(step, id).filter((r) => hasShot(id, r.s) || extraKeys(id, vStep(id, r.s), r.s).some((x) => photos[x])).map((r) => [id, r.s]));
+  const nViews = views.reduce((n, [id, k]) => n + (hasShot(id, k) ? 1 : 0) + extraKeys(id, vStep(id, k), k).filter((x) => photos[x]).length, 0);
   const vcount = (st) => ids.filter((id) => refsIn(st, id).length).length;
   const countTxt = (st) => (synced ? `<span class="muted nw">${vcount(st)} video${vcount(st) === 1 ? "" : "s"}</span>` : "");
 
@@ -326,8 +327,9 @@ function renderBench() {
           ${SHARE ? "" : `<button class="bn-reshoot" data-reshoot="${esc(vid)}:${f}" aria-label="Try this screenshot again">↻ Retake</button>`}
           ${SHARE ? "" : `<button class="bn-reshoot" data-reshoot="${esc(vid)}" aria-label="Take Video ${vNum(vid)}'s screenshots again">↻ All</button>`}
           ${SHARE ? "" : `<button class="bn-rate" data-bn="rate" aria-label="Rate Video ${vNum(vid)}">${!rateOf(vid).video && !rateOf(vid).shots ? `${isFav(vid) ? "♥ " : ""}☆ Rate` : rateBadge(vid)}</button>`}</div>
-        ${synced && views.length > 1 ? `<div class="bn-views" aria-label="Every photo of this step"><span class="muted">${views.length} views of this step</span>
-          <div class="bn-frames">${views.map(([id, k]) => `<button class="bn-fr mine${id === vid && k === f ? " on" : ""}" data-view="${id}:${k}" aria-label="Video ${vNum(id)} at ${fmtTime(vStep(id, k)?.t)}">${frameHtml(id, k)}<span class="vtag">V${vNum(id)}</span></button>`).join("")}</div></div>` : ""}
+        ${synced && nViews > 1 ? `<div class="bn-views" aria-label="Every photo of this step"><span class="muted">${nViews} photos of this step</span>
+          <div class="bn-frames">${views.map(([id, k]) => `${hasShot(id, k) ? `<button class="bn-fr mine${id === vid && k === f ? " on" : ""}" data-view="${id}:${k}" aria-label="Video ${vNum(id)} at ${fmtTime(vStep(id, k)?.t)}">${frameHtml(id, k)}<span class="vtag">V${vNum(id)}</span></button>` : ""}${
+            extraKeys(id, vStep(id, k), k).filter((x) => photos[x]).map((x) => `<button class="bn-fr mine" data-xview="${id}:${k}:${x}" aria-label="Your photo, Video ${vNum(id)}"><img src="${photos[x]}" alt="" /><span class="vtag">V${vNum(id)}📷</span></button>`).join("")}`).join("")}</div></div>` : ""}
         <div class="bn-strip">
           <button data-flip="-1" aria-label="Previous frame" ${f <= 0 ? "disabled" : ""}>‹</button>
           <div class="bn-frames">${state.breakdowns[vid].data.steps.map((s, k) => !hasShot(vid, k) ? "" :
@@ -397,9 +399,10 @@ function wireBench(el, steps, ctx = {}) {
   }));
   el.querySelectorAll("[data-frame]").forEach((n) => (n.onclick = () => frame(+n.dataset.frame)));
   el.querySelectorAll("[data-use]").forEach((n) => (n.onclick = () => use(n.dataset.use)));
-  el.querySelectorAll("[data-xpk]").forEach((n) => (n.onclick = () => {
-    const fs = vStep(vid, f) || {};
-    viewer({ vid, s: { ...fs, box: null }, img: photos[n.dataset.xpk], label: `${fs.title || ""} — your photo` });
+  el.querySelectorAll("[data-xpk]").forEach((n) => (n.onclick = () => stepViewer(vid, f, { pk: n.dataset.xpk, label: `${i + 1}. ${step.title} — your photo` })));
+  el.querySelectorAll("[data-xview]").forEach((n) => (n.onclick = () => {
+    const [id, k, ...pk] = n.dataset.xview.split(":");
+    stepViewer(id, +k, { pk: pk.join(":"), label: `${i + 1}. ${step.title} — Video ${vNum(id)}, your photo` });
   }));
   el.querySelectorAll("[data-view]").forEach((n) => (n.onclick = () => { const [id, k] = n.dataset.view.split(":"); use(id, +k); }));
 
@@ -425,7 +428,7 @@ function wireBench(el, steps, ctx = {}) {
     if (a === "play") {
       if (n.dataset.swiped) return delete n.dataset.swiped;
       const s = vStep(vid, f);
-      return viewer({ vid, s, img: photos[shotKey(vid, f)], label: `${i + 1}. ${step.title}` }, { actions: `<button data-star>⭐ Save</button>`, onAction: (ev) => ev.target.dataset.star !== undefined && saveStep(vid, f) });
+      return stepViewer(vid, f, { label: `${i + 1}. ${step.title}` });
     }
     if (a === "save") return saveStep(vid, f);
     if (a === "rate") return openRate(vid);
@@ -508,7 +511,7 @@ function openCompare(steps, i) {
     const u = e.target.closest("[data-use]")?.dataset.use;
     const p = e.target.closest("[data-play]")?.dataset.play;
     if (u) { state.bench.vid = u; state.bench.at = Date.now(); save(); closeSheet(); renderBench(); }
-    else if (p) { const [id, k] = p.split(":"); const s = vStep(id, +k); viewer({ vid: id, s, img: photos[shotKey(id, +k)], label: `${i + 1}. ${step.title} — Video ${vNum(id)}` }); }
+    else if (p) { const [id, k] = p.split(":"); stepViewer(id, +k, { label: `${i + 1}. ${step.title} — Video ${vNum(id)}` }); }
   });
   wireRate($("#sheet")); // the Workbench behind redraws (new order) when the sheet closes
 }
