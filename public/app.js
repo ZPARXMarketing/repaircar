@@ -1140,7 +1140,15 @@ function stepViewer(vid, i, { pk = null, label = null, nav = null } = {}) {
       if (d.ph) { const x = all[pos + +d.ph]; if (x) stepViewer(vid, i, { pk: x.main ? null : x.key, label, nav }); return; }
       if (d.mv) { movePhoto(vid, i, all[pos].key, +d.mv); return stepViewer(vid, i, { pk: extra ? pk : null, label, nav }); }
       if (d.star !== undefined) saveStep(vid, i, extra || undefined);
-      if (d.rmx !== undefined) removePhoto(vid, i, extra ? pk : null);
+      if (d.rmx !== undefined) {
+        // stay in the pop-out on the next photo (or the one before), so you can keep deleting
+        const after = all[pos + 1] || all[pos - 1];
+        await removePhoto(vid, i, extra ? pk : null, { keepOpen: true });
+        const left = orderedPhotos(vid, state.breakdowns[vid].data.steps[i], i);
+        const go = after && left.find((x) => x.key === after.key) || left[Math.min(pos, left.length - 1)];
+        if (!go) { $("#lightbox").classList.add("hidden"); $("#lightbox").innerHTML = ""; return; }
+        return stepViewer(vid, i, { pk: go.main ? null : go.key, label, nav });
+      }
       if (d.lbsnap !== undefined) {
         const box = $("#lightbox .lb-media");
         if (!box.querySelector("iframe")) { box.innerHTML = clipHtml(vid, s.t); return toast("Playing here – pause on the frame you want, then 📸 Snap", 5000); }
@@ -1312,8 +1320,7 @@ async function keepAsExtra(vid, i) {
 }
 // Remove one photo of a step: an extra one (pk), or the main one (pk = null). A removed main photo
 // is replaced by the step's next photo, if it has one.
-async function removePhoto(vid, i, pk) {
-  if (!confirm("Remove this photo from the step?")) return;
+async function removePhoto(vid, i, pk, { keepOpen = false } = {}) {
   undoMark(`photo removed from step ${i + 1}`, vid, [i]);
   const s = state.breakdowns[vid]?.data?.steps?.[i];
   if (!s) return;
@@ -1333,9 +1340,9 @@ async function removePhoto(vid, i, pk) {
     } else await photoDel(shotKey(vid, i), { cloud: true });
   }
   save();
-  $("#lightbox").classList.add("hidden"); $("#lightbox").innerHTML = "";
+  if (!keepOpen) { $("#lightbox").classList.add("hidden"); $("#lightbox").innerHTML = ""; }
   renderAll();
-  toast("Photo removed – ↶ Undo brings it back");
+  toast("🗑 Photo removed – ↶ Undo brings it back");
 }
 
 function download(dataUrl, name) {
