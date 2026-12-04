@@ -735,11 +735,14 @@ async function loadPhotos() {
   const vals = (await idb("readonly", (st) => st.getAll())) || [];
   keys.forEach((k, i) => (photos[k] = vals[i]));
 }
-const shotKey = (vid, i) => `shot:${vid}:${i}`;
+// A step's photo key. Steps you add or remove would shift the numbers, so once a video's steps are
+// edited each step carries pid: its number when the photo was made (or n<id> for a step you added).
+const keyOf = (vid, s, i) => `shot:${vid}:${s?.pid ?? i}`;
+const shotKey = (vid, i) => keyOf(vid, state.breakdowns?.[vid]?.data?.steps?.[i], i);
 // Extra photos of a step (📸 Snap frame adds, never replaces): ids in step.extra, each its own synced photo.
 const extraKey = (vid, i, id) => `${shotKey(vid, i)}:x${id}`;
-const extraKeys = (vid, s, i) => (s?.extra || []).map((id) => extraKey(vid, i, id));
-const stepKeys = (vid, s, i) => [shotKey(vid, i), ...extraKeys(vid, s, i)];
+const extraKeys = (vid, s, i) => (s?.extra || []).map((id) => `${keyOf(vid, s, i)}:x${id}`);
+const stepKeys = (vid, s, i) => [keyOf(vid, s, i), ...extraKeys(vid, s, i)];
 const stepsKeys = (vid, steps) => (steps || []).flatMap((s, i) => stepKeys(vid, s, i));
 // Ask the browser not to clear stored photos when space is short (iPad Safari can otherwise).
 try { navigator.storage?.persist?.(); } catch {}
@@ -770,13 +773,15 @@ async function syncPhotos() {
    Before a change we keep a copy of the steps it touches and their photos; Undo puts them back
    (here and in the cloud). Last 20 changes, until the page is reloaded. Ctrl/⌘+Z works too. */
 const undoStack = [];
-function undoMark(label, vid, idxs = []) {
+function undoMark(label, vid, idxs = [], { whole = false } = {}) {
   const b = state.breakdowns?.[vid]?.data;
   if (!b) return;
+  if (whole) idxs = (b.steps || []).map((_, i) => i);
   const steps = idxs.filter((i) => b.steps?.[i]).map((i) => ({ i, s: JSON.parse(JSON.stringify(b.steps[i])) }));
   const keys = {};
   steps.forEach(({ i, s }) => stepKeys(vid, s, i).forEach((k) => (keys[k] = photos[k] ?? null)));
-  undoStack.push({ label, vid, steps, keys, saved: (state.saved || []).map((x) => x.id) });
+  undoStack.push({ label, vid, steps, keys, saved: (state.saved || []).map((x) => x.id),
+    whole: whole ? { steps: JSON.parse(JSON.stringify(b.steps || [])), jobSteps: JSON.parse(JSON.stringify(state.jobSteps ?? null)), fr: JSON.parse(JSON.stringify(state.bench?.fr ?? null)) } : null });
   if (undoStack.length > 20) undoStack.shift();
   updateUndoBtn();
 }
@@ -792,7 +797,13 @@ async function undo() {
   updateUndoBtn();
   if (!u) return toast("Nothing to undo");
   const b = state.breakdowns?.[u.vid]?.data;
-  if (b) for (const { i, s } of u.steps) {
+  if (b && u.whole) {
+    for (const k of stepsKeys(u.vid, b.steps)) if (!(k in u.keys)) await photoDel(k, { cloud: true });
+    b.steps = u.whole.steps;
+    state.jobSteps = u.whole.jobSteps;
+    if (state.bench) state.bench.fr = u.whole.fr || {};
+    snapStep = null;
+  } else if (b) for (const { i, s } of u.steps) {
     // photos added since (e.g. a snapped extra) go; the old ones come back
     for (const k of stepKeys(u.vid, b.steps[i], i)) if (!(k in u.keys)) await photoDel(k, { cloud: true });
     b.steps[i] = s;
@@ -937,8 +948,10 @@ function renderBreakdown() {
       </div>
     <div class="player-wrap"><div class="player"><div id="yt"></div></div>
       <div class="muted" style="text-align:right;margin-top:var(--space-1)">Video not loading? <a href="https://www.youtube.com/watch?v=${v.id}" target="_blank" rel="noopener">Open on YouTube ↗</a></div></div>
+    <div id="nowStep" class="now-step" aria-live="polite"></div>
     <div class="row">
-      ${cap ? `<button id="snapNow">📸 Snap frame</button>` : ""}
+      ${cap ? `<button id="snapNow" title="Adds the frame to the step you're on">📸 Snap frame</button><button id="snapNew" title="Starts a new step at this moment, with this frame">➕📸 Snap as new step</button>` : ""}
+      ${SHARE ? "" : `<button id="addStepHere" title="Add a step at the video's current time">➕ Add step</button>`}
       <button id="askVideo">Ask about this video</button>
     </div>
     <div id="askVideoBox"></div>
@@ -948,8 +961,9 @@ function renderBreakdown() {
       <div class="step" id="step-${i}">
         <div class="shot" data-i="${i}">${shotHtml(v.id, s, i)}</div>
         <div class="step-text">
-          <div><span class="ts" data-seek="${s.t}" data-si="${i}">▶ ${fmtTime(s.t)}</span> &nbsp;<b>${i + 1}. ${esc(s.title)}</b></div>
-          <div>${esc(s.detail)}</div>
+          ${!SHARE && (stepEditing === `${v.id}:${s.pid ?? i}` || !s.title) ? stepEditHtml(s, i) : `
+          <div><span class="ts" data-seek="${s.t}" data-si="${i}">▶ ${fmtTime(s.t)}</span> &nbsp;<b>${i + 1}. ${esc(s.title)}</b>${s.custom ? ` <span class="muted">(yours)</span>` : ""}</div>
+          <div>${esc(s.detail)}</div>`}
           ${s.look_at ? `<div class="look">👀 ${esc(s.look_at)}</div>` : ""}
           ${s.warning ? `<div class="gotcha">⚠️ ${esc(s.warning)}</div>` : ""}
           <div class="row" style="margin-top:var(--space-2)">
@@ -958,6 +972,7 @@ function renderBreakdown() {
             <button data-save="${i}">⭐ Save</button>
             ${SHARE ? "" : `<button data-retake="${i}" title="Get this step's screenshot again">↻ Retake</button>`}
             ${photos[shotKey(v.id, i)] ? `<button data-dl="${i}">⬇ Download</button>` : ""}
+            ${SHARE ? "" : `<button class="quiet" data-edit="${i}">✏️ Edit</button><button class="quiet" data-addafter="${i}">➕ Step after</button><button class="quiet" data-rmstep="${i}">🗑 Remove step</button>`}
           </div>
         </div>
       </div>`).join("")}</div>`, true)}`);
@@ -982,6 +997,14 @@ function renderBreakdown() {
   if ($("#cloudAll")) $("#cloudAll").onclick = (e) => cloudShots(v.id, { btn: e.currentTarget });
   if ($("#cloudMissing")) $("#cloudMissing").onclick = (e) => cloudShots(v.id, { btn: e.currentTarget, only: missing });
   if ($("#snapNow")) $("#snapNow").onclick = () => snapNow();
+  if ($("#snapNew")) $("#snapNew").onclick = () => snapNow(null, { asNew: true });
+  if ($("#addStepHere")) $("#addStepHere").onclick = () => addStep(v.id, null);
+  el.querySelectorAll("[data-addafter]").forEach((n) => (n.onclick = () => addStep(v.id, +n.dataset.addafter + 1)));
+  el.querySelectorAll("[data-rmstep]").forEach((n) => (n.onclick = () => removeStep(v.id, +n.dataset.rmstep)));
+  el.querySelectorAll("[data-edit]").forEach((n) => (n.onclick = () => { const s = b.steps[+n.dataset.edit]; stepEditing = `${v.id}:${s.pid ?? +n.dataset.edit}`; renderBreakdown(); }));
+  el.querySelectorAll("[data-stepsave]").forEach((n) => (n.onclick = () => saveStepEdit(v.id, +n.dataset.stepsave)));
+  el.querySelectorAll("[data-stepcancel]").forEach((n) => (n.onclick = () => { stepEditing = null; renderBreakdown(); }));
+  el.querySelectorAll("[data-stepai]").forEach((n) => (n.onclick = () => fillStepAi(v.id, +n.dataset.stepai, n)));
   makePlayer(v.id);
   // photos made on another device: download them, then just swap the pictures in (keeps the player running)
   fetchMissing(stepsKeys(v.id, b.steps), () => {
@@ -1029,7 +1052,7 @@ function boxHtml(box) {
 // A step's photo. With extra photos (📸 Snap frame) and no img given: a strip you scroll left/right.
 function shotHtml(vid, s, i, img) {
   const own = img === undefined;
-  if (own) img = photos[shotKey(vid, i)];
+  if (own) img = photos[keyOf(vid, s, i)];
   const main = img ? `<img src="${img}" alt="" />${boxHtml(s.box)}${s.unsure ? `<span class="unsure" title="The AI wasn't sure this shows the part. ↻ Retake tries again.">may be unclear</span>` : ""}` : "";
   const extra = own ? extraKeys(vid, s, i).filter((k) => photos[k]) : [];
   if (extra.length) {
@@ -1104,6 +1127,125 @@ function stepViewer(vid, i, { pk = null, label = null, nav = null } = {}) {
     },
   });
 }
+/* ---------------- add / remove / edit steps by hand ----------------
+   Steps keep their photos through edits: before the first change every step gets pid = its number
+   (its photo key), so inserting or removing a step never moves a photo to the wrong one. The
+   Workbench's matched steps and remembered frames are shifted to match. ↶ Undo restores all of it. */
+let stepEditing = null; // "vid:pid" of the step being edited
+const newPid = () => "n" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+// Where a step starting at t goes: after the last step that starts at or before t (list order).
+function stepSlot(steps, t) {
+  let at = 0;
+  steps.forEach((s, k) => { if ((+s.t || 0) <= t) at = k + 1; });
+  return at;
+}
+// change(steps) edits the list in place and returns, for each old index, its new one (-1 = removed).
+function editSteps(vid, label, change) {
+  const b = state.breakdowns?.[vid]?.data;
+  if (!b) return;
+  undoMark(label, vid, [], { whole: true });
+  const wasSynced = typeof benchSynced === "function" && benchSynced();
+  (b.steps ||= []).forEach((s, k) => { if (s.pid == null) s.pid = String(k); });
+  const map = change(b.steps);
+  const js = state.jobSteps;
+  if (js?.steps) {
+    js.steps.forEach((st) => (st.refs = (st.refs || []).flatMap((r) => (r.vid !== vid ? [r] : map[r.s] >= 0 ? [{ ...r, s: map[r.s] }] : []))));
+    if (wasSynced) js.sig = benchSig(benchVideos());
+  }
+  const fr = state.bench?.fr;
+  if (fr) for (const [k, f] of Object.entries(fr)) if (k.startsWith(vid + "|")) { if (map[f] >= 0) fr[k] = map[f]; else delete fr[k]; }
+  if (state.bench?.last?.[vid] != null && map[state.bench.last[vid]] >= 0) state.bench.last[vid] = map[state.bench.last[vid]];
+  snapStep = null;
+  save();
+}
+// Add a step at index at (null = at the player's current time). opts: t, img (its first photo).
+async function addStep(vid, at, { t = null, img = null, quiet = false } = {}) {
+  const b = state.breakdowns?.[vid]?.data;
+  if (!b) return;
+  if (t == null) t = vid === state.active && playerReady ? Math.floor(player.getCurrentTime()) : at != null && at > 0 ? (+b.steps[at - 1]?.t || 0) + 1 : 0;
+  if (at == null) at = stepSlot(b.steps || [], t);
+  const s = { t, title: "", detail: "", custom: true, pid: newPid() };
+  editSteps(vid, `step ${at + 1} added`, (steps) => {
+    const map = steps.map((_, k) => (k >= at ? k + 1 : k));
+    steps.splice(at, 0, s);
+    return map;
+  });
+  if (img) await photoPut(keyOf(vid, s, at), img);
+  stepEditing = `${vid}:${s.pid}`;
+  save();
+  renderAll();
+  setTimeout(() => { $(`#step-${at} input[name=st-title]`)?.focus({ preventScroll: true }); }, 50);
+  if (!quiet) toast(`➕ Step ${at + 1} added at ${fmtTime(t)} – type what it is`, 5000);
+}
+async function removeStep(vid, i) {
+  const b = state.breakdowns?.[vid]?.data, s = b?.steps?.[i];
+  if (!s) return;
+  if (!confirm(`Remove step ${i + 1}${s.title ? ` "${s.title}"` : ""} and its photos? (↶ Undo brings it back)`)) return;
+  const keys = stepKeys(vid, s, i);
+  editSteps(vid, `step ${i + 1} removed`, (steps) => {
+    const map = steps.map((_, k) => (k === i ? -1 : k > i ? k - 1 : k));
+    steps.splice(i, 1);
+    return map;
+  });
+  for (const k of keys) await photoDel(k, { cloud: true });
+  renderAll();
+  toast(`🗑 Step ${i + 1} removed – ↶ Undo brings it back`);
+}
+function stepEditHtml(s, i) {
+  return `<div class="step-edit">
+    <div><span class="ts" data-seek="${s.t}" data-si="${i}">▶ ${fmtTime(s.t)}</span> &nbsp;<b>Step ${i + 1}</b></div>
+    <input name="st-title" placeholder="What is this step? e.g. Spray down the brake assembly" value="${esc(s.title || "")}" />
+    <textarea name="st-detail" rows="2" placeholder="Details (optional – ✨ can fill these in)">${esc(s.detail || "")}</textarea>
+    <label class="muted">Starts at <input name="st-t" inputmode="numeric" value="${fmtTime(s.t)}" style="width:6em" /></label>
+    <div class="row">
+      <button class="primary" data-stepai="${i}" title="The AI watches the video for this step: when it happens and how">✨ Fill in with AI</button>
+      <button data-stepsave="${i}">✔ Save</button>
+      ${s.title ? `<button class="quiet" data-stepcancel>Cancel</button>` : ""}
+    </div></div>`;
+}
+const parseTime = (x) => { const p = String(x || "").trim().split(":").map(Number); return p.some(isNaN) ? null : p.reduce((a, n) => a * 60 + n, 0); };
+function readStepEdit(i) {
+  const box = $(`#step-${i} .step-edit`);
+  if (!box) return null;
+  return { title: box.querySelector("[name=st-title]").value.trim(), detail: box.querySelector("[name=st-detail]").value.trim(), t: parseTime(box.querySelector("[name=st-t]").value) };
+}
+function saveStepEdit(vid, i) {
+  const s = state.breakdowns?.[vid]?.data?.steps?.[i], e = readStepEdit(i);
+  if (!s || !e) return;
+  if (!e.title) return toast("Type what the step is first");
+  undoMark(`edit of step ${i + 1}`, vid, [i]);
+  s.title = e.title; s.detail = e.detail;
+  if (e.t != null) s.t = e.t;
+  stepEditing = null;
+  save();
+  renderAll();
+}
+// ✨ The AI watches the video for the step you typed: when it starts, what to do, what to look at.
+// Then, if the step has no photo yet, it fetches one at that moment.
+async function fillStepAi(vid, i, btn) {
+  const { video: v, data: b } = state.breakdowns[vid];
+  const s = b.steps[i], e = readStepEdit(i) || {};
+  const title = e.title || s.title;
+  if (!title) return toast("Type what the step is first, then ✨");
+  await busy(btn, "Watching the video…", async (task) => {
+    task.set("AI watching the video for this step");
+    const r = await api("/api/stepinfo", {
+      videoId: vid, car: state.car, problem: state.problem, title, t: e.t ?? s.t,
+      before: b.steps[i - 1]?.title || "", after: b.steps[i + 1]?.title || "",
+    }, { timeout: 130000 });
+    const cur = b.steps.indexOf(s);
+    if (cur < 0) return; // removed meanwhile
+    undoMark(`✨ fill of step ${cur + 1}`, vid, [cur]);
+    Object.assign(s, { title: r.title || title, detail: r.detail || e.detail || s.detail, look_at: r.look_at || "", warning: r.warning || "" });
+    if (r.t != null) s.t = r.t;
+    stepEditing = null;
+    save();
+    renderAll();
+    toast(r.t != null ? `✨ Step ${cur + 1}: found at ${fmtTime(r.t)} (${r.source})` : `✨ The video doesn't seem to show "${title}" – check the details`, 7000);
+    if (r.t != null && !goodShot(keyOf(vid, s, cur))) cloudShots(vid, { only: [cur] }).catch(() => {});
+  }, { task: `✨ Step: ${title}` });
+}
+
 // A one-step ↻ Retake keeps the photo it replaces, as one more photo of the step (🗑 removes it).
 async function keepAsExtra(vid, i) {
   const s = state.breakdowns[vid]?.data?.steps?.[i], k = shotKey(vid, i);
@@ -1426,7 +1568,7 @@ async function renderShare() {
         <div class="cols">${list("🧰 Tools", b.tools)}${list("🔩 Parts", b.parts)}${list("📏 Specs", b.specs)}</div>
         ${(b.steps || []).map((s, i) => { keys.push(...stepKeys(v.id, s, i)); return `
           <div class="step">
-            <div class="shot" data-key="${shotKey(v.id, i)}" data-vid="${v.id}" data-i="${i}">${shotHtml(v.id, s, i)}</div>
+            <div class="shot" data-key="${keyOf(v.id, s, i)}" data-vid="${v.id}" data-i="${i}">${shotHtml(v.id, s, i)}</div>
             <div class="step-text"><div><span class="ts">${fmtTime(s.t)}</span> &nbsp;<b>${i + 1}. ${esc(s.title)}</b></div><div>${esc(s.detail)}</div>
               ${s.look_at ? `<div class="look">👀 ${esc(s.look_at)}</div>` : ""}${s.warning ? `<div class="gotcha">⚠️ ${esc(s.warning)}</div>` : ""}</div>
           </div>`; }).join("")}
@@ -1878,12 +2020,36 @@ function snapTarget(vid, steps, t) {
   return t >= mine - 5 && t < next ? snapStep.i : byTime;
 }
 
+// While the video plays: which step it's on (the one a 📸 Snap frame goes to), under the player.
+setInterval(() => {
+  const el = $("#nowStep");
+  if (!el || view !== "job" || !playerReady || !player?.getCurrentTime) return;
+  const a = active();
+  if (!a) return;
+  const steps = a.data.steps || [];
+  let t;
+  try { t = player.getCurrentTime(); } catch { return; }
+  if (!steps.length || !Number.isFinite(t)) return (el.innerHTML = "");
+  const k = snapTarget(a.video.id, steps, t), s = steps[k];
+  const html = `<span class="muted">${fmtTime(t)} · on</span> <b>step ${k + 1}: ${esc(s?.title || "(untitled)")}</b> <span class="muted">· 📸 goes here. Missed step? ➕📸 / ➕ Add step</span>`;
+  if (el.innerHTML !== html) el.innerHTML = html;
+}, 500);
+
 // i = the step you pressed 📸 on (exact); none = the big 📸 Snap frame button (works it out).
 // vid + el: snap from somewhere else, e.g. the clip playing in a pop-out (el = what to grab).
-async function snapNow(i = null, { vid = null, el = null } = {}) {
+async function snapNow(i = null, { vid = null, el = null, asNew = false } = {}) {
   try {
     await ensureCapture();
     const { video: v, data: b } = vid ? state.breakdowns[vid] : active();
+    if (asNew) {
+      // ➕📸: a new step starting now, with this frame as its photo; you type what it is
+      const c0 = grabPlayerFrame(el || undefined);
+      if (isBlank(c0)) return toast("That frame is black – let the video play a second and try again");
+      const now = Math.floor(player.getCurrentTime());
+      const at = stepSlot(b.steps || [], now);
+      await addStep(v.id, at, { t: now, img: c0.toDataURL("image/jpeg", 0.9), quiet: true });
+      return toast(`➕ New step ${at + 1} at ${fmtTime(now)} – type what it is`, 5000);
+    }
     const idx = Number.isInteger(i) && b.steps?.[i] ? i : snapTarget(v.id, b.steps || [], player.getCurrentTime());
     undoMark(`photo snapped to step ${idx + 1}`, v.id, [idx]);
     const c = grabPlayerFrame(el || undefined);
