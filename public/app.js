@@ -6,6 +6,7 @@ const state = JSON.parse(localStorage.getItem("repairState") || "{}");
 // Photos live in IndexedDB (see photo storage below) and, with sync on, in the cloud.
 const SHARE = new URLSearchParams(location.search).get("share"); // read-only share link mode
 let SYNC = false;
+let SYNC_ON = false; // the server has cloud sync (SYNC = this device is syncing now)
 const PROJECT_FIELDS = ["car", "symptoms", "part", "history", "diagnosis", "problem", "videoSets", "breakdowns", "active", "notes", "parts", "partsSeen", "partsDone", "jobSteps", "bench", "rate", "fav"];
 
 const save = () => {
@@ -143,28 +144,75 @@ function toast(msg, ms = 3500) {
   toast.timer = setTimeout(() => t.classList.add("hidden"), ms);
 }
 
-// The password is asked for once at a time: calls that fail together (e.g. 8 photo checks at once)
-// share one prompt and then retry with the new password, instead of each asking again.
-// Spaces and autocorrect capitals are a common iPad slip, so it's trimmed (the server trims too).
-let pwAsk = null;
-function askPassword(msg = "Password:") {
-  return (pwAsk ||= new Promise((res) => setTimeout(() => {
-    const pw = (prompt(msg) || "").trim();
-    if (pw) localStorage.setItem("appPassword", pw);
-    res(pw);
-  }, 0)).finally(() => setTimeout(() => (pwAsk = null), 0)));
+// Log in once per device. The server answers with a long-lived cookie, so the password isn't asked
+// again until you log out (or use a new device). Only the AI features and cloud sync need it.
+// One login box at a time: calls that fail together (e.g. 8 photo checks at once) all wait for it.
+let LOGGED_IN = false;
+let loginOpen = null;
+const pwHeader = () => (localStorage.getItem("appPassword") || "").trim(); // older versions kept the password here
+
+async function tryLogin(password) {
+  const res = await fetch("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: String(password || "").trim() }) });
+  if (!res.ok) return false;
+  LOGGED_IN = true;
+  localStorage.removeItem("appPassword");
+  updateLoginBtn();
+  return true;
 }
-const pwHeader = () => (localStorage.getItem("appPassword") || "").trim();
+function login(why = "") {
+  return (loginOpen ||= new Promise((done) => {
+    const box = document.createElement("div");
+    box.className = "login-wrap";
+    box.innerHTML = `<form class="login card" role="dialog" aria-modal="true" aria-labelledby="loginH">
+      <h2 id="loginH">🔑 Log in</h2>
+      <p class="muted">${esc(why || "The AI features and cloud sync need the app password.")} You stay logged in on this device.</p>
+      <input type="password" name="pw" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Password" aria-label="Password" required />
+      <div class="login-err" role="alert"></div>
+      <div class="row"><button class="primary" type="submit">Log in</button><button type="button" data-cancel>Not now</button></div></form>`;
+    document.body.appendChild(box);
+    const f = box.querySelector("form"), inp = f.pw, err = box.querySelector(".login-err");
+    const finish = (ok) => { box.remove(); loginOpen = null; done(ok); };
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      err.textContent = "";
+      const btn = f.querySelector("[type=submit]");
+      btn.disabled = true;
+      try {
+        if (await tryLogin(inp.value)) return finish(true);
+        err.textContent = "That password didn't work. Check caps and try again.";
+        inp.select();
+      } catch { err.textContent = "Couldn't reach the server – check your connection."; }
+      finally { btn.disabled = false; }
+    };
+    box.querySelector("[data-cancel]").onclick = () => finish(false);
+    setTimeout(() => inp.focus(), 50);
+  }));
+}
+async function logout() {
+  await fetch("/api/logout", { method: "POST" }).catch(() => {});
+  localStorage.removeItem("appPassword");
+  LOGGED_IN = false; SYNC = false;
+  updateLoginBtn();
+  toast("Logged out on this device. Your jobs stay here; log in again to sync and use the AI.", 6000);
+}
+let PW_REQUIRED = false;
+function updateLoginBtn() {
+  const b = $("#loginBtn");
+  if (!b) return;
+  b.classList.toggle("hidden", !PW_REQUIRED || SHARE);
+  b.innerHTML = LOGGED_IN ? "🔓" : `🔑<span class="lbl"> Log in</span>`;
+  b.title = LOGGED_IN ? "Logged in – tap to log out" : "Log in to use the AI and sync";
+}
 
 async function api(path, body, { timeout = 120000, tries = 0 } = {}) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeout);
-  let res, sent = ""; // sent = the password this call used
+  let res;
   try {
     res = await fetch(path, {
       method: "POST",
       signal: ctl.signal,
-      headers: { "content-type": "application/json", "x-app-password": (sent = pwHeader()) },
+      headers: { "content-type": "application/json", "x-app-password": pwHeader() },
       body: JSON.stringify(body),
     });
   } catch (e) {
@@ -173,11 +221,13 @@ async function api(path, body, { timeout = 120000, tries = 0 } = {}) {
     clearTimeout(timer);
   }
   const data = await res.json().catch(() => ({ error: `Server error (${res.status}) – try again.` }));
-  if (res.status === 401 && tries < 3) {
-    // another call may have just been given the new password: retry with it before asking
-    if (pwAsk) await pwAsk;
-    else if (pwHeader() === sent) await askPassword(tries ? "That password didn't work. Password:" : "Password:");
-    if (pwHeader() && pwHeader() !== sent) return api(path, body, { timeout, tries: tries + 1 });
+  if (res.status === 401 && tries < 2) {
+    LOGGED_IN = false;
+    if (await login("This uses the AI, which needs the app password.")) {
+      if (!SYNC) bootSync(); // logged in now: start syncing too
+      return api(path, body, { timeout, tries: tries + 1 });
+    }
+    throw new Error("Log in to use the AI (🔑 at the top).");
   }
   if (!res.ok || data.error) throw new Error(data.error || res.statusText);
   return data;
@@ -918,7 +968,7 @@ function boxHtml(box) {
 }
 
 function shotHtml(vid, s, i, img = photos[shotKey(vid, i)]) {
-  if (img) return `<img src="${img}" alt="" />${boxHtml(s.box)}`;
+  if (img) return `<img src="${img}" alt="" />${boxHtml(s.box)}${s.unsure ? `<span class="unsure" title="The AI wasn't sure this shows the part. ↻ Retake tries again.">may be unclear</span>` : ""}`;
   const desktop = !/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
   return `<img src="https://i.ytimg.com/vi/${vid}/hqdefault.jpg" alt="" class="dim" /><span class="play">${s.miss ? "▶ Not clear in a photo – watch " : desktop ? "📸 No photo yet · " : "▶ "}${fmtTime(s.t)}</span>`;
 }
@@ -1552,20 +1602,23 @@ async function cloudShots(vid, { btn = null, only = null } = {}) {
     for (const [n, { i, top, pick }] of jobs.entries()) {
       task.set(`AI picking photos · ${n + 1} of ${jobs.length}`);
       const s = steps[i], key = shotKey(vid, i);
-      delete s.miss;
+      delete s.miss; delete s.unsure;
       if (!top.length) continue;
       const r = await pick;
       let img = null;
-      if (!r) img = top[Math.floor(top.length / 2)].full; // AI check unavailable: the frame at the step's time
-      else if (r.best && top[r.best - 1]) { img = top[r.best - 1].full; s.box = r.box; }
-      else { s.miss = true; unclear++; }
+      if (r?.best && top[r.best - 1]) { img = top[r.best - 1].full; s.box = r.box; }
+      else {
+        // AI unsure (or unavailable): keep the frame at the step's time anyway; ↻ Retake tries again
+        img = top[Math.floor(top.length / 2)].full;
+        if (r) { s.unsure = true; delete s.box; unclear++; }
+      }
       if (img) { await shotPut(key, img, only?.length !== 1); made++; }
       // no clear view: keep whatever photo the step already has (it may be the only good copy)
     }
     save();
     delete capFail[vid];
     if (!made && !unclear) throw new Error("YouTube sent no usable frames for this video");
-    toast(`${made} screenshot${made === 1 ? "" : "s"} saved ✔${unclear ? ` – ${unclear} step(s) had no clear view, so they keep a ▶ button` : ""}`, 6000);
+    toast(`${made} screenshot${made === 1 ? "" : "s"} saved ✔${unclear ? ` – ${unclear} may be unclear; tap ↻ Retake on one to try again` : ""}`, 6000);
    } catch (e) {
     capFail[vid] = e.message;
     throw e;
@@ -1634,7 +1687,7 @@ async function captureVideo(vid, { btn = null, only = null } = {}) {
     const failed = [];
     for (const [n, i] of todo.entries()) {
       const s = steps[i], key = shotKey(v.id, i);
-      delete s.miss;
+      delete s.miss; delete s.unsure;
       let img = null;
       if (jobs[i]) {
         say(`🔎 Checking each photo shows the right part… ${n + 1}/${todo.length}`);
@@ -1643,7 +1696,7 @@ async function captureVideo(vid, { btn = null, only = null } = {}) {
         const r = await jobs[i].pick;
         if (!r) { img = [...top].sort((a, b) => b.score - a.score)[0].full; unchecked++; } // check unavailable: sharpest frame, original box
         else if (r.best) { img = top[r.best - 1].full; s.box = r.box; if (r.ui) withUi++; }
-        else { s.miss = true; unclear++; }
+        else { img = [...top].sort((a, b) => b.score - a.score)[0].full; s.unsure = true; delete s.box; unclear++; } // AI unsure: keep the sharpest anyway
       } else failed.push(i);
       if (img) { await shotPut(key, img, only?.length !== 1); made++; }
       // no new photo (unclear or the video didn't play): keep the old one
@@ -1657,7 +1710,7 @@ async function captureVideo(vid, { btn = null, only = null } = {}) {
     if (failed.length === todo.length) throw new Error("the video wouldn't play for any step (or the share stopped)");
     delete capFail[vid];
     const notes = [
-      unclear && `${unclear} step(s) had no clear view of the part, so they keep a ▶ button instead of a wrong photo`,
+      unclear && `${unclear} photo(s) may not show the part clearly – tap ↻ Retake on one to try again`,
       unchecked && `${unchecked} couldn't be double-checked`,
       withUi && `${withUi} may still show a player icon (tap ↻ Retake on that step)`,
     ].filter(Boolean);
@@ -1744,6 +1797,10 @@ function go(v) {
 }
 addEventListener("popstate", () => { closeSheet(); showView(hashView()); });
 $("#homeBtn").onclick = () => go("home");
+$("#loginBtn").onclick = async () => {
+  if (!LOGGED_IN) { if (await login()) { toast("🔓 Logged in on this device"); bootSync(); } }
+  else if (confirm("Log out on this device?")) logout();
+};
 $("#carsBtn").onclick = () => go("cars");
 
 // migrate older saves (one video, photos in localStorage)
@@ -1771,14 +1828,20 @@ async function boot() {
   renderAll();
 
   const cfg = await fetch("/api/config").then((r) => r.json()).catch(() => ({}));
-  if (cfg.passwordRequired && !pwHeader()) await askPassword();
-  if (!cfg.sync) return;
+  PW_REQUIRED = !!cfg.passwordRequired;
+  LOGGED_IN = !!cfg.loggedIn || !cfg.passwordRequired;
+  // older versions saved the password on the device: swap it for the login cookie, silently
+  if (!LOGGED_IN && pwHeader()) LOGGED_IN = await tryLogin(pwHeader()).catch(() => false);
+  updateLoginBtn();
+  SYNC_ON = !!cfg.sync;
+  if (!cfg.sync || !LOGGED_IN) return; // not logged in: everything works on this device; 🔑 to sync
   await bootSync();
 }
 
 // Pull the cloud copy (or push ours) and photos. A wrong saved password asks again (up to 3 times)
 // instead of failing until a reload.
-async function bootSync(tries = 0) {
+async function bootSync() {
+  if (!SYNC_ON) return;
   try {
     const remote = await req("GET", "/api/sync");
     SYNC = true;
@@ -1803,10 +1866,7 @@ async function bootSync(tries = 0) {
     renderAll();
     syncPhotos();
   } catch (e) {
-    if (e.status === 401 && tries < 3) {
-      if (await askPassword("That password didn't work. Password:")) return bootSync(tries + 1);
-      toast("Not synced: no password", 6000);
-    }
+    if (e.status === 401) { LOGGED_IN = false; updateLoginBtn(); }
   }
 }
 boot().finally(openLink);
