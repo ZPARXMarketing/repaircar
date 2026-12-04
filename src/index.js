@@ -921,5 +921,5 @@ async function thumbFrames(video, times, cause) {
     .map((n) => ({ sheet: n, col: 0, row: 0, at: at(n), w: sheets[n].big ? 1280 : 480, h: sheets[n].big ? 720 : 360 })));
   const out = {};
   for (const n of have) out[n] = sheets[n].src;
-  return { w: big ? 1280 : 480, h: big ? 720 : 360, interval: 0, frames, sheets: out, approx: true };
+  return { w: big ? 1280 : 480, h: big ? 720 : 360, interval: 0, frames, sheets: out, approx: true, why: cause?.why || [] };
 }
