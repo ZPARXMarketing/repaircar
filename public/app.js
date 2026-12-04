@@ -954,6 +954,7 @@ function renderBreakdown() {
           ${missing.length && nPhotos ? `<button class="primary" id="cloudMissing">↻ Fetch the ${missing.length} missing</button>` : ""}
           <button class="${missing.length && nPhotos ? "" : "primary"}" id="cloudAll">${capFail[v.id] && !nPhotos ? "↻ Retry screenshots" : nPhotos ? "↻ Re-fetch all screenshots" : "📸 Fetch screenshots"}</button>
           ${cap ? `<button class="quiet" id="captureAll" title="Records this tab: pick it in the share popup">🖥 Sharper (this computer)</button>` : ""}
+          ${nPhotos && !SHARE ? `<button class="quiet" id="delAllPhotos" title="Delete every photo of this video's steps">🗑 Delete all photos</button>` : ""}
         </div>
       </div>
     <div class="player-wrap"><div class="player"><div id="yt"></div></div>
@@ -1007,6 +1008,7 @@ function renderBreakdown() {
   if ($("#cloudAll")) $("#cloudAll").onclick = (e) => cloudShots(v.id, { btn: e.currentTarget });
   if ($("#cloudMissing")) $("#cloudMissing").onclick = (e) => cloudShots(v.id, { btn: e.currentTarget, only: missing });
   if ($("#snapNow")) $("#snapNow").onclick = () => snapNow();
+  if ($("#delAllPhotos")) $("#delAllPhotos").onclick = () => deleteAllPhotos(v.id);
   if ($("#snapNew")) $("#snapNew").onclick = () => snapNow(null, { asNew: true });
   if ($("#addStepHere")) $("#addStepHere").onclick = () => addStep(v.id, null);
   el.querySelectorAll("[data-addafter]").forEach((n) => (n.onclick = () => addStep(v.id, +n.dataset.addafter + 1)));
@@ -1128,13 +1130,15 @@ function stepViewer(vid, i, { pk = null, label = null, nav = null } = {}) {
   const img = extra || photos[shotKey(vid, i)];
   const can = !SHARE && canCapture();
   const all = orderedPhotos(vid, s, i), pos = all.findIndex((x) => (extra ? x.key === pk : x.main));
-  const photoNav = all.length > 1 && pos >= 0 ? `<button data-ph="-1" ${pos ? "" : "disabled"}>◀ Photo</button><span class="muted">${pos + 1} of ${all.length}</span><button data-ph="1" ${pos < all.length - 1 ? "" : "disabled"}>Photo ▶</button>` : "";
+  const photoNav = all.length > 1 && pos >= 0 ? `<button data-ph="-1" ${pos ? "" : "disabled"}>◀ Photo</button><span class="muted">${pos + 1} of ${all.length}</span><button data-ph="1" ${pos < all.length - 1 ? "" : "disabled"}>Photo ▶</button>${
+    SHARE ? "" : `<button class="quiet" data-mv="-1" ${pos ? "" : "disabled"} title="Move this photo earlier">⇠ Move</button><button class="quiet" data-mv="1" ${pos < all.length - 1 ? "" : "disabled"} title="Move this photo later">Move ⇢</button>`}` : "";
   viewer({ vid, s: extra ? { ...s, box: null } : s, img, label: label || `${i + 1}. ${s.title}` }, {
     nav,
     actions: `${photoNav}${can ? `<button data-lbsnap title="Play the clip here, then snap the frame you want">📸 Snap</button>` : ""}<button data-star>⭐ Save</button>${img && !SHARE ? `<button data-rmx>🗑 Remove this photo</button>` : ""}`,
     onAction: async (e) => {
       const d = e.target.dataset;
       if (d.ph) { const x = all[pos + +d.ph]; if (x) stepViewer(vid, i, { pk: x.main ? null : x.key, label, nav }); return; }
+      if (d.mv) { movePhoto(vid, i, all[pos].key, +d.mv); return stepViewer(vid, i, { pk: extra ? pk : null, label, nav }); }
       if (d.star !== undefined) saveStep(vid, i, extra || undefined);
       if (d.rmx !== undefined) removePhoto(vid, i, extra ? pk : null);
       if (d.lbsnap !== undefined) {
@@ -1262,6 +1266,39 @@ async function fillStepAi(vid, i, btn) {
     toast(r.t != null ? `✨ Step ${cur + 1}: found at ${fmtTime(r.t)} (${r.source})` : `✨ The video doesn't seem to show "${title}" – check the details`, 7000);
     if (r.t != null && !goodShot(keyOf(vid, s, cur))) cloudShots(vid, { only: [cur] }).catch(() => {});
   }, { task: `✨ Step: ${title}` });
+}
+
+// 🗑 Delete all photos of one video's steps. Asked twice (the second time you type DELETE); ↶ Undo restores them.
+async function deleteAllPhotos(vid) {
+  const { video: v, data: b } = state.breakdowns[vid] || {};
+  if (!b) return;
+  const keys = stepsKeys(vid, b.steps).filter((k) => photos[k]);
+  if (!keys.length) return toast("This video has no photos");
+  if (!confirm(`Delete all ${keys.length} photos of "${v.title}"? This removes them from every device.`)) return;
+  const typed = prompt(`Really delete all ${keys.length} photos? Type DELETE to confirm.`);
+  if ((typed || "").trim().toUpperCase() !== "DELETE") return toast("Nothing deleted");
+  undoMark(`delete of all ${keys.length} photos`, vid, [], { whole: true });
+  for (const k of keys) await photoDel(k, { cloud: true });
+  (b.steps || []).forEach((s) => { delete s.extra; delete s.xt; delete s.mt; delete s.box; delete s.unsure; });
+  save();
+  renderAll();
+  toast(`🗑 Deleted ${keys.length} photos – ↶ Undo brings them back (until you reload)`, 7000);
+}
+// Move a photo one place left/right among its step's photos (by giving it a time just past its neighbour).
+function movePhoto(vid, i, key, d) {
+  const s = state.breakdowns?.[vid]?.data?.steps?.[i];
+  const all = orderedPhotos(vid, s, i), p = all.findIndex((x) => x.key === key), q = p + d;
+  if (!s || p < 0 || q < 0 || q >= all.length) return;
+  undoMark(`photo moved in step ${i + 1}`, vid, [i]);
+  const set = (x, t) => { if (x.main) s.mt = t; else (s.xt ||= {})[x.id] = t; };
+  // give every photo its current place as a time, then swap the two
+  all.forEach((x, n) => set(x, +(x.t + n * 0.01).toFixed(2)));
+  const tp = photoT(s, all[p].id), tq = photoT(s, all[q].id);
+  set(all[p], tq); set(all[q], tp);
+  save();
+  const sh = $(`#step-${i} .shot`);
+  if (sh && state.active === vid) sh.innerHTML = shotHtml(vid, s, i);
+  if (view === "bench") renderBench();
 }
 
 // A one-step ↻ Retake keeps the photo it replaces, as one more photo of the step (🗑 removes it).
