@@ -22,17 +22,30 @@ export default {
 
     try {
       const syncOn = !!(env.STORE && env.APP_PASSWORD);
+      const authed = await isAuthed(env, request);
       if (url.pathname === "/api/config") {
-        return json({ passwordRequired: !!env.APP_PASSWORD, sync: syncOn, model: env.MODEL, videoModel: env.VIDEO_MODEL });
+        return json({ passwordRequired: !!env.APP_PASSWORD, loggedIn: authed, sync: syncOn, model: env.MODEL, videoModel: env.VIDEO_MODEL });
+      }
+      // Log in once per device: a year-long cookie, so the password isn't asked again until you log out.
+      if (url.pathname === "/api/login" && request.method === "POST") {
+        const { password } = await request.json().catch(() => ({}));
+        if (!env.APP_PASSWORD) return json({ ok: true });
+        if (!pwMatches(env, password)) return json({ error: "Wrong password" }, 401);
+        return json({ ok: true }, 200, { "set-cookie": `crh=${await sessionToken(env)}; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=Lax` });
+      }
+      if (url.pathname === "/api/logout" && request.method === "POST") {
+        return json({ ok: true }, 200, { "set-cookie": "crh=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax" });
       }
 
       // Public, read-only share links (no password): /api/shared/<token>[/photo?k=...]
       const sh = url.pathname.match(/^\/api\/shared\/([\w-]{8,40})(\/photo)?$/);
       if (sh) return syncOn ? sharedView(env, sh[1], sh[2] ? url.searchParams.get("k") : null) : json({ error: "Sharing is off" }, 404);
 
-      if (env.APP_PASSWORD && (request.headers.get("x-app-password") || "").trim() !== String(env.APP_PASSWORD).trim()) {
-        return json({ error: "Wrong or missing password" }, 401);
-      }
+      // YouTube preview frames use no AI and no saved data: open to anyone (e.g. a shared copy of the app).
+      if (url.pathname === "/api/storyboard" && request.method === "POST") return json(await storyboard(await request.json()));
+
+      // Everything else spends OpenRouter credits or reads/writes your saved jobs: log in first.
+      if (env.APP_PASSWORD && !authed) return json({ error: "Log in to use this", login: true }, 401);
 
       // Cloud sync (needs the STORE KV binding + APP_PASSWORD)
       if (url.pathname.startsWith("/api/sync") || url.pathname.startsWith("/api/photo") || url.pathname === "/api/share") {
@@ -59,8 +72,6 @@ export default {
           return json(await prices(env, body));
         case "/api/jobsteps":
           return json(await jobSteps(env, body));
-        case "/api/storyboard":
-          return json(await storyboard(body));
         default:
           return json({ error: "Not found" }, 404);
       }
@@ -159,10 +170,25 @@ async function sharedView(env, token, photoKey) {
 
 /* ----------------------------- helpers ----------------------------- */
 
-function json(data, status = 200) {
+// Logged in = the session cookie from /api/login, or (older app versions) the x-app-password header.
+// The cookie holds an HMAC of the password, so changing APP_PASSWORD logs every device out.
+const pwMatches = (env, pw) => String(pw || "").trim() === String(env.APP_PASSWORD || "").trim();
+async function sessionToken(env) {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(String(env.APP_PASSWORD).trim()), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode("crh-session-v1"));
+  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function isAuthed(env, request) {
+  if (!env.APP_PASSWORD) return true;
+  if (pwMatches(env, request.headers.get("x-app-password"))) return true;
+  const c = (request.headers.get("cookie") || "").match(/(?:^|;\s*)crh=([0-9a-f]{64})/);
+  return !!c && c[1] === (await sessionToken(env));
+}
+
+function json(data, status = 200, headers = {}) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { "content-type": "application/json; charset=utf-8" },
+    headers: { "content-type": "application/json; charset=utf-8", ...headers },
   });
 }
 

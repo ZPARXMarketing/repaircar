@@ -199,7 +199,7 @@ const hasShot = (vid, s) => goodShot(shotKey(vid, s));
 // The big spot shows a compact "No photo" card instead of a dimmed or broken picture.
 function frameHtml(vid, s, { big = false } = {}) {
   const st = vStep(vid, s) || {};
-  if (hasShot(vid, s)) return `<img src="${photos[shotKey(vid, s)]}" alt="" onerror="benchImgErr(this)" />${big ? boxHtml(st.box) : ""}`;
+  if (hasShot(vid, s)) return `<img src="${photos[shotKey(vid, s)]}" alt="" onerror="benchImgErr(this)" />${big ? boxHtml(st.box) + (st.unsure ? `<span class="unsure">may be unclear · ↻ Retake</span>` : "") : ""}`;
   return big ? noShotHtml(vid, s) : "";
 }
 function noShotHtml(vid, s) {
@@ -322,7 +322,8 @@ function renderBench() {
         <div class="bn-tabs" role="tablist" aria-label="Videos">${ids.map((id) => `<button role="tab" data-use="${id}" aria-selected="${id === vid}">${isFav(id) ? "♥ " : ""}Video ${vNum(id)}${synced && !refsIn(step, id).length ? " —" : ""}</button>`).join("")}</div>
         <div class="bn-photo shot" data-bn="play" role="button" tabindex="0" aria-label="Play the video from here">${frameHtml(vid, f, { big: true })}</div>
         <div class="bn-cap row"><span class="muted grow">${isFav(vid) ? "♥ " : ""}Video ${vNum(vid)} · ${esc(v.channel || v.title || "")} · ${fmtTime(fs.t)}${inStep ? "" : ` · <b>video step ${f + 1}: ${esc(fs.title)}</b>`} · tap to play</span>
-          ${SHARE ? "" : `<button class="bn-reshoot" data-reshoot="${esc(vid)}" aria-label="Take Video ${vNum(vid)}'s screenshots again">↻ Screenshots</button>`}
+          ${SHARE ? "" : `<button class="bn-reshoot" data-reshoot="${esc(vid)}:${f}" aria-label="Try this screenshot again">↻ Retake</button>`}
+          ${SHARE ? "" : `<button class="bn-reshoot" data-reshoot="${esc(vid)}" aria-label="Take Video ${vNum(vid)}'s screenshots again">↻ All</button>`}
           ${SHARE ? "" : `<button class="bn-rate" data-bn="rate" aria-label="Rate Video ${vNum(vid)}">${!rateOf(vid).video && !rateOf(vid).shots ? `${isFav(vid) ? "♥ " : ""}☆ Rate` : rateBadge(vid)}</button>`}</div>
         ${synced && views.length > 1 ? `<div class="bn-views" aria-label="Every photo of this step"><span class="muted">${views.length} views of this step</span>
           <div class="bn-frames">${views.map(([id, k]) => `<button class="bn-fr mine${id === vid && k === f ? " on" : ""}" data-view="${id}:${k}" aria-label="Video ${vNum(id)} at ${fmtTime(vStep(id, k)?.t)}">${frameHtml(id, k)}<span class="vtag">V${vNum(id)}</span></button>`).join("")}</div></div>` : ""}
