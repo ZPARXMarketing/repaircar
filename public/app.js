@@ -51,12 +51,39 @@ function pushSoon() {
 }
 async function pushState() {
   try {
-    await req("PUT", "/api/sync", { state });
+    const r = await req("PUT", "/api/sync", { state });
     pushWaiting = false;
     setSyncBadge("☁️ Synced");
+    // the cloud had photos from another device this copy lacked: take them too
+    if (r?.state && mergePhotoRefs(state, r.state)) { keepMerged(); renderAll(); syncPhotos(); }
   } catch (e) {
     setSyncBadge("⚠️ Not synced");
+    if (e.status === 401) notSyncing();
+    else if (!pushState.warned) { pushState.warned = true; toast("⚠️ Couldn't sync to your other devices – will retry", 5000); }
   }
+}
+// After a merge: store locally (and in the open job's library copy) without counting it as a new change.
+function keepMerged() {
+  const item = state.currentId && state.library?.find((p) => p.id === state.currentId);
+  if (item) item.snapshot = snapshot();
+  try { localStorage.setItem("repairState", JSON.stringify(state)); } catch {}
+}
+// Take the cloud copy (newer, from another device), keeping photos only this device has. Pushes back if it kept any.
+function takeRemote(remote) {
+  const mine = JSON.parse(JSON.stringify(state));
+  for (const k of Object.keys(state)) delete state[k];
+  Object.assign(state, remote);
+  state.breakdowns ||= {};
+  const kept = mergePhotoRefs(state, mine);
+  keepMerged();
+  if (kept) pushState();
+}
+// Sync is on for this app but this device isn't logged in: say so instead of quietly keeping photos here.
+function notSyncing() {
+  SYNC = false; LOGGED_IN = false;
+  updateLoginBtn();
+  setSyncBadge("⚠️ Not syncing – tap 🔑 Log in");
+  if (!notSyncing.told) { notSyncing.told = true; toast("⚠️ Not syncing: this device isn't logged in, so new photos stay here. Tap 🔑 Log in to send them to your other devices.", 8000); }
 }
 function setSyncBadge(t) {
   const b = $("#syncBadge");
@@ -67,12 +94,14 @@ function setSyncBadge(t) {
 const pending = new Set(JSON.parse(localStorage.getItem("pendingUploads") || "[]"));
 const savePending = () => localStorage.setItem("pendingUploads", JSON.stringify([...pending]));
 async function uploadPhoto(k) {
-  if (!SYNC || !photos[k]) return;
+  if (!photos[k]) return;
+  if (!SYNC) { pending.add(k); return savePending(); } // sent once this device syncs again
   try {
     await req("PUT", "/api/photo?k=" + encodeURIComponent(k), { data: photos[k] });
     pending.delete(k);
-  } catch {
+  } catch (e) {
     pending.add(k);
+    if (e.status === 401) notSyncing();
   }
   savePending();
 }
@@ -709,6 +738,7 @@ async function idb(mode, fn) {
 }
 async function photoPut(k, v, upload = true) {
   photos[k] = v;
+  if (state.gone?.[k] > 0) state.gone[k] = -Date.now(); // brought back (↶ Undo)
   await idb("readwrite", (st) => st.put(v, k));
   if (upload) uploadPhoto(k);
 }
@@ -717,6 +747,7 @@ async function photoPut(k, v, upload = true) {
 async function photoDel(k, { cloud = false } = {}) {
   delete photos[k];
   await idb("readwrite", (st) => st.delete(k));
+  if (cloud && /^shot:/.test(k)) (state.gone ||= {})[k] = Date.now(); // so other devices drop it too
   if (cloud && SYNC) req("DELETE", "/api/photo?k=" + encodeURIComponent(k)).catch(() => {});
 }
 // A real photo, not a blank/failed capture (a black frame is ~1-2 KB as text; YouTube's small
@@ -1465,7 +1496,7 @@ function renderLibrary() {
   if (!all.length) { renderHome(); return el.classList.add("hidden"); }
   const n = (st) => items.filter((p) => p.status === st).length;
   const scoped = car && !state.libAll;
-  sec(el, "library", `📚 All jobs · search <span class="muted">(${items.length})</span>`, `<span id="syncBadge">${SYNC ? "☁️ Synced" : "This device only"}</span>`, `
+  sec(el, "library", `📚 All jobs · search <span class="muted">(${items.length})</span>`, `<span id="syncBadge">${SYNC ? "☁️ Synced" : SYNC_ON ? "⚠️ Not syncing – tap 🔑 Log in" : "This device only"}</span>`, `
     ${car && (all.length !== items.length || state.libAll) ? `<div class="seg seg-sm" role="tablist" aria-label="Which car">
       <button role="tab" data-scope="car" aria-selected="${!!scoped}">${esc(carLabel(car))} (${all.filter((p) => p.carId === car.id).length})</button>
       <button role="tab" data-scope="all" aria-selected="${!scoped}">All cars (${all.length})</button></div>` : ""}
@@ -2225,7 +2256,8 @@ async function boot() {
   if (!LOGGED_IN && pwHeader()) LOGGED_IN = await tryLogin(pwHeader()).catch(() => false);
   updateLoginBtn();
   SYNC_ON = !!cfg.sync;
-  if (!cfg.sync || !LOGGED_IN) return; // not logged in: everything works on this device; 🔑 to sync
+  if (cfg.sync && !LOGGED_IN) return notSyncing(); // everything works on this device; 🔑 to sync
+  if (!cfg.sync) return;
   await bootSync();
 }
 
@@ -2236,16 +2268,17 @@ async function bootSync() {
   try {
     const remote = await req("GET", "/api/sync");
     SYNC = true;
+    setSyncBadge("☁️ Synced");
     if (remote.state && (remote.state.updatedAt || 0) > (state.updatedAt || 0)) {
-      // the cloud copy is newer (made on another device) – use it
-      for (const k of Object.keys(state)) delete state[k];
-      Object.assign(state, remote.state);
-      state.breakdowns ||= {};
+      // the cloud copy is newer (made on another device) – use it, keeping photos only this device has
+      takeRemote(remote.state);
       if (state.videos && !state.videoSets) state.videoSets = [{ problem: state.problem?.name || "Videos", videos: state.videos, at: Date.now() }];
       delete state.videos;
-      localStorage.setItem("repairState", JSON.stringify(state));
+      keepMerged();
       loadIntake();
     } else if (state.updatedAt) {
+      mergePhotoRefs(state, remote.state); // and keep photos only the cloud has
+      keepMerged();
       await pushState();
     }
     // first time on this device: upload any photos made before sync existed
@@ -2257,7 +2290,7 @@ async function bootSync() {
     renderAll();
     syncPhotos();
   } catch (e) {
-    if (e.status === 401) { LOGGED_IN = false; updateLoginBtn(); }
+    if (e.status === 401) notSyncing();
   }
 }
 boot().finally(openLink);
@@ -2271,10 +2304,7 @@ document.addEventListener("visibilitychange", async () => {
   try {
     const remote = await req("GET", "/api/sync");
     if (!remote.state || (remote.state.updatedAt || 0) <= (state.updatedAt || 0)) return;
-    for (const k of Object.keys(state)) delete state[k];
-    Object.assign(state, remote.state);
-    state.breakdowns ||= {};
-    localStorage.setItem("repairState", JSON.stringify(state));
+    takeRemote(remote.state);
     loadIntake();
     renderAll();
     if (view === "home") renderHome();
@@ -2340,12 +2370,10 @@ document.addEventListener("visibilitychange", async () => {
     if (remote.state && (remote.state.updatedAt || 0) > (state.updatedAt || 0)) {
       const activeEl = document.activeElement?.id;
       if (activeEl === "notes" || activeEl === "symptoms" || document.activeElement?.closest?.("#parts")) return; // don't yank the page while typing
-      for (const k of Object.keys(state)) delete state[k];
-      Object.assign(state, remote.state);
-      state.breakdowns ||= {};
-      localStorage.setItem("repairState", JSON.stringify(state));
+      takeRemote(remote.state);
       loadIntake();
       renderAll();
+      syncPhotos();
       toast("☁️ Updated from your other device");
     }
   } catch {}

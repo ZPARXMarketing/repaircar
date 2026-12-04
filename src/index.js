@@ -12,6 +12,8 @@
 //   GET|PUT /api/sync, GET|PUT|DELETE /api/photo, POST /api/share  -> cloud sync (KV)
 //   GET  /api/shared/<token>  -> public read-only project for share links
 
+import "../public/merge.js";
+
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36";
 
@@ -98,9 +100,12 @@ async function storage(env, request, url) {
     if (m === "GET") return json((await env.STORE.get("state", "json")) || { state: null, updatedAt: 0 });
     if (m === "PUT") {
       const body = await request.json();
+      // keep photos another device added (or removed) since this device last pulled
+      const prev = await env.STORE.get("state", "json");
+      const merged = globalThis.mergePhotoRefs(body.state, prev?.state);
       const doc = { state: body.state, updatedAt: Date.now() };
       await env.STORE.put("state", JSON.stringify(doc));
-      return json({ updatedAt: doc.updatedAt });
+      return json({ updatedAt: doc.updatedAt, ...(merged ? { state: doc.state } : {}) });
     }
   }
   // Size of every photo in the cloud, so each device can upload what the cloud lacks (or has only a
