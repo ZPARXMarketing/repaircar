@@ -1079,29 +1079,62 @@ function viewer(item, { nav, actions = "", onAction } = {}) {
 // pk = one of the step's extra photos (tapped in its strip); else the main one.
 function openStep(i, pk) {
   const { video: v, data: b } = active();
-  const s = b.steps[i];
-  const extra = pk && photos[pk];
-  viewer(
-    { vid: v.id, s: extra ? { ...s, box: null } : s, img: extra || photos[shotKey(v.id, i)], label: `${i + 1}. ${s.title}` },
-    {
-      nav: (d) => { const n = i + d; if (n >= 0 && n < b.steps.length) openStep(n); },
-      actions: `<button data-star>⭐ Save</button>${extra && !SHARE ? `<button data-rmx>🗑 Remove this photo</button>` : ""}`,
-      onAction: (e) => {
-        if (e.target.dataset.star !== undefined) saveStep(v.id, i, extra || undefined);
-        if (e.target.dataset.rmx !== undefined) removeExtra(v.id, i, pk);
-      },
-    }
-  );
+  stepViewer(v.id, i, { pk, nav: (d) => { const n = i + d; if (n >= 0 && n < b.steps.length) openStep(n); } });
 }
-async function removeExtra(vid, i, pk) {
+// The pop-out for one photo of a step (job page and Workbench). ⭐ Save, 🗑 Remove, and on a computer
+// 📸 Snap: while the clip plays in the pop-out, adds the frame on screen to this step.
+function stepViewer(vid, i, { pk = null, label = null, nav = null } = {}) {
+  const s = state.breakdowns?.[vid]?.data?.steps?.[i];
+  if (!s) return;
+  const extra = pk && photos[pk];
+  const img = extra || photos[shotKey(vid, i)];
+  const can = !SHARE && canCapture();
+  viewer({ vid, s: extra ? { ...s, box: null } : s, img, label: label || `${i + 1}. ${s.title}` }, {
+    nav,
+    actions: `${can ? `<button data-lbsnap title="Play the clip here, then snap the frame you want">📸 Snap</button>` : ""}<button data-star>⭐ Save</button>${img && !SHARE ? `<button data-rmx>🗑 Remove this photo</button>` : ""}`,
+    onAction: async (e) => {
+      const d = e.target.dataset;
+      if (d.star !== undefined) saveStep(vid, i, extra || undefined);
+      if (d.rmx !== undefined) removePhoto(vid, i, extra ? pk : null);
+      if (d.lbsnap !== undefined) {
+        const box = $("#lightbox .lb-media");
+        if (!box.querySelector("iframe")) { box.innerHTML = clipHtml(vid, s.t); return toast("Playing here – pause on the frame you want, then 📸 Snap", 5000); }
+        await snapNow(i, { vid, el: box });
+      }
+    },
+  });
+}
+// A one-step ↻ Retake keeps the photo it replaces, as one more photo of the step (🗑 removes it).
+async function keepAsExtra(vid, i) {
+  const s = state.breakdowns[vid]?.data?.steps?.[i], k = shotKey(vid, i);
+  if (!s || !goodShot(k)) return;
+  const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+  (s.extra ||= []).push(id);
+  await photoPut(extraKey(vid, i, id), photos[k]);
+}
+// Remove one photo of a step: an extra one (pk), or the main one (pk = null). A removed main photo
+// is replaced by the step's next photo, if it has one.
+async function removePhoto(vid, i, pk) {
   if (!confirm("Remove this photo from the step?")) return;
   undoMark(`photo removed from step ${i + 1}`, vid, [i]);
   const s = state.breakdowns[vid]?.data?.steps?.[i];
-  if (s?.extra) s.extra = s.extra.filter((id) => extraKey(vid, i, id) !== pk);
-  await photoDel(pk, { cloud: true });
+  if (!s) return;
+  if (pk) {
+    s.extra = (s.extra || []).filter((id) => extraKey(vid, i, id) !== pk);
+    await photoDel(pk, { cloud: true });
+  } else {
+    delete s.box; delete s.unsure;
+    const next = (s.extra || []).find((id) => photos[extraKey(vid, i, id)]);
+    if (next) {
+      await photoPut(shotKey(vid, i), photos[extraKey(vid, i, next)]);
+      await photoDel(extraKey(vid, i, next), { cloud: true });
+      s.extra = s.extra.filter((id) => id !== next);
+    } else await photoDel(shotKey(vid, i), { cloud: true });
+  }
   save();
   $("#lightbox").classList.add("hidden"); $("#lightbox").innerHTML = "";
   renderAll();
+  toast("Photo removed – ↶ Undo brings it back");
 }
 
 function download(dataUrl, name) {
@@ -1495,8 +1528,8 @@ async function ensureCapture() {
   return true;
 }
 
-function grabPlayerFrame() {
-  const rect = $(".player").getBoundingClientRect();
+function grabPlayerFrame(el = $(".player")) {
+  const rect = el.getBoundingClientRect();
   const sx = capVideo.videoWidth / window.innerWidth;
   const sy = capVideo.videoHeight / window.innerHeight;
   const c = document.createElement("canvas");
@@ -1702,7 +1735,7 @@ async function cloudShots(vid, { btn = null, only = null } = {}) {
         img = top[sb.approx ? 0 : Math.floor(top.length / 2)].full;
         if (r || sb.approx) { s.unsure = true; delete s.box; unclear++; }
       }
-      if (img) { await shotPut(key, img, only?.length !== 1); made++; }
+      if (img) { if (only?.length === 1) await keepAsExtra(vid, i); await shotPut(key, img, only?.length !== 1); made++; }
       // no clear view: keep whatever photo the step already has (it may be the only good copy)
     }
     save();
@@ -1790,7 +1823,7 @@ async function captureVideo(vid, { btn = null, only = null } = {}) {
         else if (r.best) { img = top[r.best - 1].full; s.box = r.box; if (r.ui) withUi++; }
         else { img = [...top].sort((a, b) => b.score - a.score)[0].full; s.unsure = true; delete s.box; unclear++; } // AI unsure: keep the sharpest anyway
       } else failed.push(i);
-      if (img) { await shotPut(key, img, only?.length !== 1); made++; }
+      if (img) { if (only?.length === 1) await keepAsExtra(v.id, i); await shotPut(key, img, only?.length !== 1); made++; }
       // no new photo (unclear or the video didn't play): keep the old one
     }
     save();
@@ -1846,14 +1879,14 @@ function snapTarget(vid, steps, t) {
 }
 
 // i = the step you pressed 📸 on (exact); none = the big 📸 Snap frame button (works it out).
-async function snapNow(i = null) {
+// vid + el: snap from somewhere else, e.g. the clip playing in a pop-out (el = what to grab).
+async function snapNow(i = null, { vid = null, el = null } = {}) {
   try {
     await ensureCapture();
-    const { video: v, data: b } = active();
-    const t = player.getCurrentTime();
-    const idx = Number.isInteger(i) && b.steps?.[i] ? i : snapTarget(v.id, b.steps || [], t);
+    const { video: v, data: b } = vid ? state.breakdowns[vid] : active();
+    const idx = Number.isInteger(i) && b.steps?.[i] ? i : snapTarget(v.id, b.steps || [], player.getCurrentTime());
     undoMark(`photo snapped to step ${idx + 1}`, v.id, [idx]);
-    const c = grabPlayerFrame();
+    const c = grabPlayerFrame(el || undefined);
     if (isBlank(c)) return toast("That frame is black – let the video play a second and try again");
     // Adds a photo: the step's main one if it has none yet, otherwise one more in its strip.
     const s = b.steps[idx], img = c.toDataURL("image/jpeg", 0.9);
@@ -1867,9 +1900,15 @@ async function snapNow(i = null) {
     }
     delete s.miss;
     save();
-    renderBreakdown();
-    toast(`${n > 1 ? "Added to" : "Saved to"} step ${idx + 1}: ${s.title}${n > 1 ? ` – ${n} photos now (swipe ↔)` : ""}`, 6000);
-    $(`#step-${idx}`)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    // Stay where you are (on the video), so you can snap again and again to build up a step.
+    const y = scrollY;
+    if (view === "bench") renderBench();
+    else {
+      const sh = $(`#step-${idx} .shot`);
+      if (sh && state.active === v.id) sh.innerHTML = shotHtml(v.id, s, idx); else renderBreakdown();
+    }
+    scrollTo(0, y);
+    toast(`📸 ${n > 1 ? `Step ${idx + 1} has ${n} photos` : `Saved to step ${idx + 1}`}: ${s.title}`, 4000);
   } catch (e) {
     toast("Capture cancelled: " + e.message);
   }
