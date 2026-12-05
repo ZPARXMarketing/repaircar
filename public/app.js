@@ -2227,6 +2227,7 @@ async function manualCapture(vid, { redo = null } = {}) {
       <button data-m="fwd" title="Forward (→: 1 s when paused, 5 s when playing)">5s ▶</button>
       <button data-m="next" title="Next step (↓)">Step ⏭</button>
       <button data-m="mode" title="Guided (jumps step to step) or free play (G)">🧭 Guided</button>
+      <button data-m="setstart" title="This moment is where this step starts: jumps land here from now on, and later steps move by the same amount (T)">📍 Start here</button>
       <button data-m="ptback" title="Back to the previous jump point, same step ([)">⤺ Jump pt</button>
       <button data-m="ptfwd" title="On to the next jump point, same step (])">Jump pt ⤻</button>
       <button data-m="lead" title="How many seconds before each step's time to land (it also learns this from your rewinds)">⏪ 3s early</button>
@@ -2250,7 +2251,33 @@ async function manualCapture(vid, { redo = null } = {}) {
   const leadKey = "manLead:" + v.id;
   let lead = Number.isFinite(+localStorage.getItem(leadKey)) && localStorage.getItem(leadKey) != null ? +localStorage.getItem(leadKey) : 3;
   const offs = []; // seconds you went back from a step's time before its first photo, this session
-  const landAt = (i) => { const x = steps[i], st = Number.isFinite(+x.start) && x.start != null && +x.start <= +x.t ? +x.start : null; return Math.max(0, st != null ? st - 1 : (+x.t || 0) - lead); };
+  const landAt = (i) => { const x = steps[i], st = Number.isFinite(+x.start) && x.start != null && +x.start <= +x.t ? +x.start : null; return Math.max(0, st != null ? st - (x.sync ? 0 : 1) : (+x.t || 0) - lead); };
+  // 📍 Start here: you set where a step really starts. Saved on the step (step.start, step.sync), its time
+  // moves with it, and the steps after it (up to the next one you set) move by the same amount, since
+  // the AI's times usually drift by about the same amount for a stretch of the video.
+  const setStart = () => {
+    const i = cur, x = steps[i], t = +now().toFixed(1);
+    const was = x.start != null && +x.start <= +x.t ? +x.start : +x.t || 0;
+    const d = +(t - was).toFixed(1);
+    undoMark(`start of step ${i + 1} set`, v.id, [], { whole: true });
+    const pos = order.findIndex((o) => o.i === i);
+    let moved = 0;
+    for (const o of order.slice(pos + 1)) {
+      const y = steps[o.i];
+      if (y.sync) break; // you already set that one: it and the ones after stay
+      y.t = Math.max(0, Math.round((+y.t || 0) + d));
+      if (y.start != null) y.start = Math.max(0, +(+y.start + d).toFixed(1));
+      moved++;
+    }
+    x.start = t; x.sync = true;
+    x.t = Math.max(Math.round(t), Math.round((+x.t || 0) + d));
+    order.forEach((o) => (o.t = +steps[o.i].t || 0));
+    order.sort((a, b) => a.t - b.t || a.i - b.i);
+    gi = Math.max(0, order.findIndex((o) => o.i === i));
+    save();
+    msg(`📍 Step ${i + 1} starts at ${fmtTime(t)}${moved ? ` · ${moved} later step${moved === 1 ? "" : "s"} moved ${d > 0 ? "+" : ""}${d}s` : ""}`);
+    paint();
+  };
   const setLead = (n, why) => { lead = Math.max(0, Math.min(30, Math.round(n))); localStorage.setItem(leadKey, lead); btn("lead").textContent = `⏪ ${lead}s early`; if (why) msg(why); };
   let cur = 0, muted = true, busySnap = false, sp = 0;
   let guided = true, gi = 0, jumpedAt = 0, jumpT = 0; // guided: order[gi] is the step on screen; when/where we last jumped
@@ -2278,7 +2305,7 @@ async function manualCapture(vid, { redo = null } = {}) {
   };
   const jump = (t) => { jumpT = Math.max(0, t); jumpedAt = Date.now(); player.seekTo(jumpT, true); setTimeout(paint, 150); };
   const keysHint = () => (bar.querySelector(".man-keys").textContent = guided
-    ? "S or click = 📸 and on to the next step · Shift+S / Shift+click = 📸 and stay · Space = pause: then ←/→ move 1 s (Shift ¼ s) and 📸 stays on this step · ↑/↓ step · −/+ speed · G free play · Z undo · Esc done"
+    ? "S or click = 📸 and on to the next step · Shift+S / Shift+click = 📸 and stay · Space = pause: then ←/→ move 1 s (Shift ¼ s) and 📸 stays on this step · T = 📍 step starts here · ↑/↓ step · −/+ speed · G free play · Z undo · Esc done"
     : "S or click = 📸 for the step it's on · Space = pause: then ←/→ move 1 s (Shift ¼ s) · ↑/↓ step · −/+ speed · G guided · Z undo · Esc done");
   const paused = () => player.getPlayerState?.() !== YT.PlayerState.PLAYING && player.getPlayerState?.() !== YT.PlayerState.BUFFERING;
   const goStep = (p) => {
@@ -2384,7 +2411,7 @@ async function manualCapture(vid, { redo = null } = {}) {
     back: (k) => jump(now() - (k ?? (paused() ? 1 : 5))), fwd: (k) => jump(now() + (k ?? (paused() ? 1 : 5))),
     prev: () => toStep(-1), next: () => toStep(1),
     speed: () => setSpeed((sp + 1) % SPEEDS.length),
-    ptback: () => toPoint(-1), ptfwd: () => toPoint(1),
+    ptback: () => toPoint(-1), ptfwd: () => toPoint(1), setstart: () => setStart(),
     lead: () => { setLead(LEADS.find((x) => x > lead) ?? 0, null); msg(`Jumps land ${lead}s before each step's time`); if (guided) goStep(gi); },
     mode: () => {
       guided = !guided;
@@ -2404,7 +2431,7 @@ async function manualCapture(vid, { redo = null } = {}) {
     const k = e.key.toLowerCase();
     const step = () => (paused() ? (e.shiftKey ? 0.25 : 1) : e.shiftKey ? 1 : 5);
     const f = { " ": act.play, enter: () => snap(e.shiftKey), s: () => snap(e.shiftKey), g: act.mode, p: act.play, k: act.play, arrowleft: () => act.back(step()), arrowright: () => act.fwd(step()),
-      arrowup: act.prev, arrowdown: act.next, "[": () => toPoint(-1), "]": () => toPoint(1), m: act.mute, "-": () => setSpeed(sp + 1), _: () => setSpeed(sp + 1), "=": () => setSpeed(sp - 1), "+": () => setSpeed(sp - 1), z: unsnap, u: unsnap, escape: act.done }[k];
+      arrowup: act.prev, arrowdown: act.next, "[": () => toPoint(-1), "]": () => toPoint(1), t: setStart, m: act.mute, "-": () => setSpeed(sp + 1), _: () => setSpeed(sp + 1), "=": () => setSpeed(sp - 1), "+": () => setSpeed(sp - 1), z: unsnap, u: unsnap, escape: act.done }[k];
     if (!f) return;
     e.preventDefault(); e.stopImmediatePropagation();
     if (!e.repeat || k.startsWith("arrow")) f();
