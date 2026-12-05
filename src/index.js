@@ -10,6 +10,7 @@
 //   POST /api/jobsteps   -> one shared "Job steps" list matched across several videos' steps (Workbench sync)
 //   GET  /api/spend      -> OpenRouter credits spent today / this week / this month (UTC, from the key's usage)
 //   GET  /api/config     -> whether a password is required / sync is on
+//   GET  /api/models     -> OpenRouter's live model list + the server default for each AI job (Settings picker)
 //   GET|PUT /api/sync, GET|PUT|DELETE /api/photo, POST /api/share  -> cloud sync (KV)
 //   GET  /api/shared/<token>  -> public read-only project for share links
 
@@ -57,10 +58,15 @@ export default {
       }
 
       if (!env.OPENROUTER_API_KEY) return json({ error: "OPENROUTER_API_KEY is not set on the server" }, 500);
+      if (url.pathname === "/api/models" && request.method === "GET") return json(await models(env));
       if (url.pathname === "/api/spend") return json(await spend(env));
       if (request.method !== "POST") return json({ error: "POST only" }, 405);
 
       const body = await request.json();
+      // Settings > AI models: a call may name the model for its job; it replaces that job's default for this call only.
+      const job = JOB_OF[url.pathname];
+      const pick = typeof body.model === "string" && MODEL_ID.test(body.model) ? body.model : null;
+      if (job && pick) env = { ...env, [job]: pick };
       switch (url.pathname) {
         case "/api/diagnose":
           return json(await diagnose(env, body));
@@ -203,6 +209,40 @@ function json(data, status = 200, headers = {}) {
   });
 }
 
+/* ----------------------------- model choice (Settings) ----------------------------- */
+// Which env model each AI route uses. A call's own `model` (from Settings or a one-off pick) replaces it.
+const JOB_OF = {
+  "/api/diagnose": "MODEL", "/api/ask": "MODEL", "/api/videos": "MODEL", "/api/prices": "MODEL", "/api/jobsteps": "MODEL",
+  "/api/breakdown": "VIDEO_MODEL", "/api/stepinfo": "VIDEO_MODEL", "/api/pickframe": "PHOTO_MODEL",
+};
+const MODEL_ID = /^[\w.-]{1,40}\/[\w.:~-]{1,80}$/;
+
+// OpenRouter's model list, trimmed to what the picker needs. Cached per worker for an hour.
+let modelCache = null;
+async function models(env) {
+  if (!modelCache || Date.now() - modelCache.at > 3600000) {
+    const res = await fetch("https://openrouter.ai/api/v1/models", { headers: { authorization: `Bearer ${env.OPENROUTER_API_KEY}` }, signal: AbortSignal.timeout(20000) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !Array.isArray(data.data)) throw new Error(`OpenRouter models: ${data.error?.message || res.status}`);
+    const per1M = (x) => (Number.isFinite(+x) && +x >= 0 ? Math.round(+x * 1e6 * 100) / 100 : null);
+    const list = data.data
+      .filter((m) => MODEL_ID.test(m.id || "") && (m.architecture?.output_modalities || ["text"]).includes("text"))
+      .map((m) => ({
+        id: m.id,
+        name: String(m.name || m.id).slice(0, 80),
+        inp: per1M(m.pricing?.prompt),
+        out: per1M(m.pricing?.completion),
+        img: (m.architecture?.input_modalities || []).includes("image"),
+        vid: (m.architecture?.input_modalities || []).includes("video"),
+      }));
+    modelCache = { at: Date.now(), list };
+  }
+  return {
+    defaults: { MODEL: env.MODEL, VIDEO_MODEL: env.VIDEO_MODEL, PHOTO_MODEL: env.PHOTO_MODEL || env.VIDEO_MODEL, FALLBACK_MODEL: env.FALLBACK_MODEL },
+    models: modelCache.list,
+  };
+}
+
 function carString(car = {}) {
   return [car.year, car.make, car.model, car.engine, car.trim, car.mileage ? `${car.mileage} miles` : ""]
     .filter(Boolean)
@@ -262,7 +302,7 @@ async function videoLlm(env, prompt, videoUrl) {
         },
         body: JSON.stringify({
           model: env.VIDEO_MODEL,
-          provider: { order: ["google-ai-studio"] },
+          ...(/^google\//.test(env.VIDEO_MODEL) ? { provider: { order: ["google-ai-studio"] } } : {}),
           max_output_tokens: 8000,
           reasoning: { effort: "low" },
           input: [
