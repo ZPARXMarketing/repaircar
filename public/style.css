@@ -394,3 +394,11 @@ button.bn-rate { flex: none; font-size: 1em; white-space: nowrap; }
 /* Editing a step by hand */
 .step-edit { display: grid; gap: var(--space-1); }
 .step-edit input, .step-edit textarea { width: 100%; }
+
+/* ---------- OpenRouter spend (header, next to the title) ---------- */
+.hd-l { flex-wrap: nowrap; min-width: 0; }
+#spendBtn { flex: none; display: inline-flex; align-items: center; gap: var(--space-2); padding: 0 var(--space-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+#spendBtn b { font-weight: 600; }
+#spendBtn i { font-style: normal; color: var(--ink-2); font-size: .8em; margin-left: 2px; }
+#spendBtn[data-state="err"] { color: var(--ink-2); }
+@media (max-width: 600px) { #spendBtn { padding: 0 var(--space-2); } #spendBtn .sp-dw { display: none; } }

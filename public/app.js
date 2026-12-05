@@ -228,6 +228,7 @@ let PW_REQUIRED = false;
 function updateLoginBtn() {
   const b = $("#loginBtn");
   if (!b) return;
+  spendSoon(0);
   b.classList.toggle("hidden", !PW_REQUIRED || SHARE);
   b.innerHTML = LOGGED_IN ? "🔓" : `🔑<span class="lbl"> Log in</span>`;
   b.title = LOGGED_IN ? "Logged in – tap to log out" : "Log in to use the AI and sync";
@@ -259,8 +260,34 @@ async function api(path, body, { timeout = 120000, tries = 0 } = {}) {
     throw new Error("Log in to use the AI (🔑 at the top).");
   }
   if (!res.ok || data.error) throw new Error(data.error || res.statusText);
+  spendSoon();
   return data;
 }
+
+// OpenRouter money spent (today · this week · this month, UTC days; weeks start Monday), top left
+// beside the title. Shown only when logged in. Refreshes after AI calls, every 5 min, and on tap.
+let spendTimer = null;
+function spendSoon(ms = 4000) { clearTimeout(spendTimer); spendTimer = setTimeout(loadSpend, ms); }
+async function loadSpend() {
+  const b = $("#spendBtn");
+  if (!b) return;
+  if (SHARE || !LOGGED_IN) return b.classList.add("hidden");
+  const r = await fetch("/api/spend").then((x) => x.json()).catch(() => ({ error: "offline" }));
+  const money = (v) => (typeof v !== "number" ? "—" : "$" + v.toFixed(2));
+  b.classList.remove("hidden");
+  if (r.error) {
+    b.dataset.state = "err";
+    b.textContent = "$ —";
+    b.title = "Couldn't read OpenRouter spend: " + r.error + " (tap to retry)";
+    return;
+  }
+  delete b.dataset.state;
+  b.innerHTML = `<span class="sp-dw"><b>${money(r.day)}</b><i>day</i></span><span class="sp-dw"><b>${money(r.week)}</b><i>wk</i></span><span><b>${money(r.month)}</b><i>mo</i></span>`;
+  b.title = `OpenRouter spent – today ${money(r.day)}, this week ${money(r.week)}, this month ${money(r.month)}` +
+    (typeof r.total === "number" ? `, all time ${money(r.total)}` : "") +
+    (typeof r.left === "number" ? `, ${money(r.left)} left on the key limit` : "") + " (UTC days, weeks start Monday). Tap to refresh.";
+}
+setInterval(() => { if (!document.hidden) loadSpend(); }, 5 * 60 * 1000);
 
 // Spinner on a button while fn runs. With timer, shows elapsed seconds so a slow call doesn't look stuck.
 // With task, it's an AI job: it shows in the activity meter (top right), and if it fails it stays
@@ -2219,6 +2246,7 @@ function go(v) {
 }
 addEventListener("popstate", () => { closeSheet(); showView(hashView()); });
 $("#homeBtn").onclick = () => go("home");
+$("#spendBtn").onclick = () => { const b = $("#spendBtn"); if (!b.dataset.state && !b.classList.contains("hidden")) toast(b.title.replace(" Tap to refresh.", ""), 6000); loadSpend(); };
 $("#loginBtn").onclick = async () => {
   if (!LOGGED_IN) { if (await login()) { toast("🔓 Logged in on this device"); bootSync(); } }
   else if (confirm("Log out on this device?")) logout();
