@@ -221,7 +221,8 @@ const KIND_OF = {
   "/api/diagnose": "text", "/api/ask": "text", "/api/videos": "text", "/api/prices": "text", "/api/jobsteps": "text",
   "/api/breakdown": "video", "/api/stepinfo": "video", "/api/pickframe": "photo",
 };
-const DEEPSEEK_FULL = /^deepseek\/deepseek-v\d+(\.\d+)?(-pro)?$/;
+// the full (Pro) DeepSeek, newest dated release first, e.g. deepseek-v4-pro-0813 (text only: never used for photos)
+const DEEPSEEK_FULL = /^deepseek\/deepseek-v\d+(\.\d+)?-pro(-\d{4})?$/;
 const GEMINI_PRO = /^google\/gemini-\d+(\.\d+)?-pro$/;
 // kind -> env var it sets; per mode: family to pick from (newest wins), what it must read, reasoning effort
 const MODES = {
