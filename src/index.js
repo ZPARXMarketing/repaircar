@@ -223,7 +223,7 @@ const KIND_OF = {
 };
 // the full (Pro) DeepSeek, newest dated release first, e.g. deepseek-v4-pro-0813 (text only: never used for photos)
 const DEEPSEEK_FULL = /^deepseek\/deepseek-v\d+(\.\d+)?-pro(-\d{4})?$/;
-const GEMINI_PRO = /^google\/gemini-\d+(\.\d+)?-pro$/;
+const GEMINI_PRO = /^google\/gemini-\d+(\.\d+)?-pro(-preview)?$/;
 // kind -> env var it sets; per mode: family to pick from (newest wins), what it must read, reasoning effort
 const MODES = {
   text: { env: "MODEL", balanced: { re: DEEPSEEK_FULL }, best: { re: DEEPSEEK_FULL, effort: "high" } },
