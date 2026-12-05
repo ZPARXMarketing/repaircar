@@ -2219,18 +2219,21 @@ async function manualCapture(vid) {
       <button data-m="play" title="Pause / play (P)">⏯</button>
       <button data-m="fwd" title="Forward 5 s (→, Shift → = 1 s)">+5s</button>
       <button data-m="next" title="Next step (↓)">⏭</button>
+      <button data-m="speed" title="Speed: 1× → ½× → ¼× (− / +)">1×</button>
       <button data-m="mute" title="Sound on/off (M)">🔇</button>
       <button data-m="undo" title="Undo the last photo (Z)" disabled>↶</button>
       <button data-m="snap" class="primary" title="Photo for this step (Space, or click the video)">📸 Snap</button>
       <button data-m="done" title="Finish (Esc)">✓ Done</button>
     </div>
-    <div class="man-keys">Space or click the video = 📸 · P pause · ←/→ 5s (Shift 1s) · ↑/↓ step · Z undo · Esc done</div>`;
+    <div class="man-keys">Space or click the video = 📸 · P pause · ←/→ 5s (Shift 1s) · ↑/↓ step · −/+ slower/faster · Z undo · Esc done</div>`;
   document.body.append(shield, bar);
 
   const taken = []; // [{i, key, id, mark}] this session, for Z
   const perStep = {};
   const order = steps.map((x, i) => ({ i, t: +x.t || 0 })).sort((a, b) => a.t - b.t || a.i - b.i);
-  let cur = 0, muted = true, busySnap = false;
+  let cur = 0, muted = true, busySnap = false, sp = 0;
+  const SPEEDS = [1, 0.5, 0.25]; // slow motion makes the right moment easier to hit
+  const setSpeed = (k) => { sp = Math.max(0, Math.min(SPEEDS.length - 1, k)); player.setPlaybackRate?.(SPEEDS[sp]); btn("speed").textContent = ["1×", "½×", "¼×"][sp]; msg(`Speed ${["normal", "half", "quarter"][sp]}`); };
   const now = () => { try { return player.getCurrentTime() || 0; } catch { return 0; } };
   const btn = (m) => bar.querySelector(`[data-m="${m}"]`);
   let msgT;
@@ -2305,6 +2308,7 @@ async function manualCapture(vid) {
     play: () => (player.getPlayerState() === YT.PlayerState.PLAYING ? player.pauseVideo() : player.playVideo(), setTimeout(paint, 150)),
     back: (k = 5) => jump(now() - k), fwd: (k = 5) => jump(now() + k),
     prev: () => toStep(-1), next: () => toStep(1),
+    speed: () => setSpeed((sp + 1) % SPEEDS.length),
     mute: () => { muted = !muted; muted ? player.mute() : player.unMute(); btn("mute").textContent = muted ? "🔇" : "🔊"; },
   };
   bar.querySelectorAll("[data-m]").forEach((n) => (n.onclick = (e) => { e.currentTarget.blur(); act[n.dataset.m](); }));
@@ -2313,7 +2317,7 @@ async function manualCapture(vid) {
     if (e.metaKey || e.ctrlKey || e.altKey) { if (e.key.toLowerCase() === "z") { e.preventDefault(); e.stopImmediatePropagation(); unsnap(); } return; }
     const k = e.key.toLowerCase();
     const f = { " ": snap, enter: snap, s: snap, p: act.play, k: act.play, arrowleft: () => act.back(e.shiftKey ? 1 : 5), arrowright: () => act.fwd(e.shiftKey ? 1 : 5),
-      arrowup: act.prev, arrowdown: act.next, m: act.mute, z: unsnap, u: unsnap, escape: act.done }[k];
+      arrowup: act.prev, arrowdown: act.next, m: act.mute, "-": () => setSpeed(sp + 1), _: () => setSpeed(sp + 1), "=": () => setSpeed(sp - 1), "+": () => setSpeed(sp - 1), z: unsnap, u: unsnap, escape: act.done }[k];
     if (!f) return;
     e.preventDefault(); e.stopImmediatePropagation();
     if (!e.repeat || k.startsWith("arrow")) f();
