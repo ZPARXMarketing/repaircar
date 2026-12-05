@@ -547,12 +547,29 @@ function askBox(container, problem, context = "") {
 /* ---------------- videos (one list per problem – older lists are kept) ---------------- */
 const videoSetFor = (name) => (state.videoSets || []).find((x) => x.problem === name);
 
+// Your ⭐ ratings and ♥ favorites from this job and every saved job, so the search ranks videos
+// you already liked higher (and ones you rated low, lower). {videoId: {r: avg stars, fav: true}}
+function videoPrefs() {
+  const acc = {};
+  const add = (snap) => {
+    if (!snap) return;
+    for (const [vid, r] of Object.entries(snap.rate || {})) {
+      const xs = [r?.video, r?.shots].filter(Boolean);
+      if (xs.length) ((acc[vid] ||= { n: [] }).n).push(xs.reduce((a, b) => a + b, 0) / xs.length);
+    }
+    if (snap.fav) (acc[snap.fav] ||= { n: [] }).fav = true;
+  };
+  add(state); (state.library || []).forEach((p) => p.id !== state.currentId && add(p.snapshot));
+  return Object.fromEntries(Object.entries(acc).slice(0, 200).map(([vid, x]) =>
+    [vid, { ...(x.n.length ? { r: Math.round(x.n.reduce((a, b) => a + b, 0) / x.n.length * 10) / 10 } : {}), ...(x.fav ? { fav: true } : {}) }]));
+}
+
 async function getVideos(problem, btn, mode = "fix") {
-  await busy(btn, "Searching YouTube & ordering…", async () => {
-    const data = await api("/api/videos", { car: state.car, problem, mode });
+  await busy(btn, "Running several YouTube searches & ranking…", async () => {
+    const data = await api("/api/videos", { car: state.car, problem, mode, prefs: videoPrefs() });
     if (mode === "fix") state.problem = problem;
     state.videoSets = (state.videoSets || []).filter((x) => x.problem !== problem.name);
-    state.videoSets.unshift({ problem: problem.name, videos: data.videos, at: Date.now() });
+    state.videoSets.unshift({ problem: problem.name, videos: data.videos, searched: data.searched || [], at: Date.now() });
     secOpen["vids:" + problem.name] = true; // newest list opens
     secOpen.videos = true;
     save();
@@ -586,6 +603,7 @@ function renderVideos() {
   sec(el, "videos", "Repair videos", `${total} videos · ${sets.length} list${sets.length === 1 ? "" : "s"}`,
     sets.map((set, si) => sub(`vids:${set.problem}`, `<b>${esc(set.problem)}</b> <span class="muted">· ${set.videos.length} videos, watch in order</span>`, `
       ${!set.videos.length ? `<p>No videos found. Try again or tweak the car details.</p>` : ""}
+      ${set.searched?.length ? `<details class="searched"><summary class="muted">🔎 Ranked across ${set.searched.length} searches</summary><div class="muted">${set.searched.map(esc).join(" · ")}</div></details>` : ""}
       ${set.videos.map((v, i) => `
         <div class="video">
           <a href="https://www.youtube.com/watch?v=${v.id}" target="_blank" rel="noopener"><img loading="lazy" src="https://i.ytimg.com/vi/${v.id}/mqdefault.jpg" alt="" /></a>
@@ -593,6 +611,7 @@ function renderVideos() {
             <div class="stage"><span class="num">${i + 1}</span>${esc(v.stage)}</div>
             <h3>${esc(v.title)}</h3>
             <div class="muted">${esc(v.channel)} · ${esc(v.length)} · ${esc(v.views)}${rateBadge(v.id) ? ` · <b class="rated">${rateBadge(v.id)}</b>` : ""}</div>
+            ${v.of ? `<div class="found" title="How many of the different searches turned this video up. More = more likely the right one.">🔎 Found in ${v.found} of ${v.of} searches</div>` : ""}
             <div class="muted why">${esc(v.why)}</div>
             <div class="row" style="margin-top:var(--space-2)">
               ${videoBtn(v, si, i)}
