@@ -402,7 +402,8 @@ button.bn-rate { flex: none; font-size: 1em; white-space: nowrap; }
 #aiSettings .set-note { margin: 0 0 var(--space-2); font-size: .875rem; line-height: 1.4; color: var(--ink-2); }
 #aiSettings .set-job { display: flex; flex-direction: column; gap: 2px; margin: var(--space-3) 0; font-size: .9375rem; }
 #aiSettings .set-what { font-size: .8125rem; line-height: 1.35; color: var(--ink-2); }
-#aiSettings select, .pick-model select { width: 100%; max-width: 100%; margin-top: var(--space-1); font-size: .875rem; }
+#aiSettings .mode-pills, .pick-model .mode-pills { margin: var(--space-1) 0 2px; gap: var(--space-2); }
+.pick-model .set-what { font-size: .8125rem; line-height: 1.35; color: var(--ink-2); font-weight: 400; }
 .pick-model { display: flex; flex-direction: column; gap: 2px; margin: var(--space-2) 0; font-size: .875em; font-weight: 500; max-width: 26rem; }
 /* ---------- OpenRouter spend (header, next to the title) ---------- */
 .hd-l { flex-wrap: nowrap; min-width: 0; }

@@ -1,75 +1,81 @@
 // Settings: the ⚙ button (top right). It's the Legible reader's flip-out panel with "AI models" added
-// on top: pick the model for each AI job, so a job the default does badly can get a smarter one.
-// Picks live in state.models ({job: OpenRouter model id}) and sync with your other devices; api() in
-// app.js sends the pick with each call. The text/theme settings below it are Legible's own.
+// on top: each AI job runs in one of three modes, Cheap / Balanced / Best. Cheap is the tested default
+// and always does the job; Balanced and Best use smarter, pricier models of the same family (the
+// server picks them: GET /api/models says which). Modes live in state.modes ({job: mode}) and sync with
+// your other devices; api() in app.js sends the job's mode with each call. Text/theme settings below
+// are Legible's own.
 //
 // The Legible bundle is generated (don't edit it), so this patches its shadow DOM after each render:
 // gear icon instead of "Aa", title "Settings", and a <slot> that shows #aiSettings at the top.
 
 const AI_JOBS = [
-  { key: "chat", label: "Diagnosis & questions", what: "Finds likely problems and answers your questions.", env: "MODEL" },
-  { key: "search", label: "Finding videos", what: "Searches YouTube and ranks the repair videos.", env: "MODEL" },
-  { key: "video", label: "Reading a video's steps", what: "Watches the video and writes each step and its time. Needs a model that can watch video.", env: "VIDEO_MODEL", need: "vid" },
-  { key: "photo", label: "Picking step photos", what: "Looks at frames from the video and picks the one that shows the part. Needs a model that reads images.", env: "PHOTO_MODEL", need: "img" },
-  { key: "parts", label: "Parts & prices", what: "Lists parts and rough price ranges.", env: "MODEL" },
-  { key: "steps", label: "Matching steps across videos", what: "Lines up the same step in different videos (Workbench).", env: "MODEL" },
+  { key: "chat", label: "Diagnosis & questions", what: "Finds likely problems and answers your questions.", kind: "text" },
+  { key: "search", label: "Finding videos", what: "Searches YouTube and ranks the repair videos.", kind: "text" },
+  { key: "video", label: "Reading a video's steps", what: "Watches the video and writes each step and its time.", kind: "video" },
+  { key: "photo", label: "Picking step photos", what: "Looks at frames from the video and picks the one that shows the part.", kind: "photo" },
+  { key: "parts", label: "Parts & prices", what: "Lists parts and rough price ranges.", kind: "text" },
+  { key: "steps", label: "Matching steps across videos", what: "Lines up the same step in different videos (Workbench).", kind: "text" },
 ];
-// Keeps the lists short enough to scroll on an iPad: the big labs only.
-const MODEL_LABS = ["anthropic", "openai", "google", "x-ai", "deepseek", "qwen", "moonshotai", "mistralai", "meta-llama", "z-ai"];
-const LAB_NAME = { anthropic: "Anthropic", openai: "OpenAI", google: "Google", "x-ai": "xAI", deepseek: "DeepSeek", qwen: "Qwen", moonshotai: "Moonshot", mistralai: "Mistral", "meta-llama": "Meta", "z-ai": "Z.ai" };
+const MODE_NAMES = [["cheap", "Cheap"], ["balanced", "Balanced"], ["best", "Best"]];
 
-let MODELS = null; // {defaults, models} from GET /api/models
+let MODELS = null; // {modes: {kind: {cheap, balanced, best: {id, name, inp, out}}}, listOk} from GET /api/models
 let modelsErr = "";
-let photoOnce = ""; // one-off photo model picked in a video's 📸 banner ("" = the Settings choice)
+let photoOnce = ""; // one-off photo mode picked in a video's 📸 banner ("" = the Settings choice)
 
 const GEAR = `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`;
 
-const modelById = (id) => MODELS?.models.find((m) => m.id === id);
-const shortName = (id) => (modelById(id)?.name || id || "").replace(/^[^:]{1,30}:\s*/, "");
-const price = (m) => (m.inp == null ? "" : !m.inp && !m.out ? " · free" : ` · $${m.inp} in / $${m.out} out`);
-
-// <option>s for one job: "" = the server default, then the big labs' models, priciest first in each lab.
-function modelOptions(job, current, firstLabel) {
-  const fits = (MODELS?.models || []).filter((m) => MODEL_LABS.includes(m.id.split("/")[0]) && (!job.need || m[job.need]));
-  const groups = MODEL_LABS.map((lab) => [lab, fits.filter((m) => m.id.startsWith(lab + "/")).sort((a, b) => (b.out || 0) - (a.out || 0))]).filter(([, l]) => l.length);
-  const opt = (m) => `<option value="${esc(m.id)}" ${m.id === current ? "selected" : ""}>${esc(shortName(m.id))}${price(m)}</option>`;
-  const missing = current && !fits.some((m) => m.id === current) ? `<option value="${esc(current)}" selected>${esc(current)}</option>` : "";
-  return `<option value="" ${current ? "" : "selected"}>${esc(firstLabel)}</option>${missing}` +
-    groups.map(([lab, l]) => `<optgroup label="${esc(LAB_NAME[lab] || lab)}">${l.map(opt).join("")}</optgroup>`).join("");
+const shortName = (name) => String(name || "").replace(/^[^:]{1,30}:\s*/, "");
+const jobMode = (key) => state.modes?.[key] || "cheap";
+const modeLabel = (mode) => MODE_NAMES.find((x) => x[0] === mode)[1];
+function modeInfo(kind, mode) {
+  const m = MODELS?.modes?.[kind]?.[mode];
+  if (!m) return "";
+  const thinks = mode === "best" ? ", thinking harder" : "";
+  return `${shortName(m.name)}${thinks}${m.inp == null ? "" : ` · $${m.inp} in / $${m.out} out per million tokens`}`;
 }
-const jobDefault = (job) => MODELS?.defaults?.[job.env] || "";
+// Three pills. data-mode-job says which job; data-once marks the 📸 banner's one-off picker.
+const modePills = (job, cur, once) => `<div class="row mode-pills" role="group" aria-label="${esc(job.label)}">${MODE_NAMES.map(([m, l]) =>
+  `<button class="chip" data-mode="${m}" data-mode-job="${job.key}"${once ? " data-once" : ""} aria-pressed="${m === cur}">${l}</button>`).join("")}</div>`;
 
 function renderAiSettings() {
   const box = document.getElementById("aiSettings");
   if (!box) return;
-  const picks = state.models || {};
-  const nPicked = AI_JOBS.filter((j) => picks[j.key]).length;
+  const nUp = AI_JOBS.filter((j) => jobMode(j.key) !== "cheap").length;
   box.innerHTML = `<h3 class="set-h">AI models</h3>
-    <p class="set-note">If a job comes out bad, pick a smarter model for it here. Smarter usually costs more: prices are per million tokens. Your picks sync to your other devices.</p>
-    ${!MODELS ? `<p class="set-note">${modelsErr ? `⚠️ ${esc(modelsErr)}` : "Loading models…"}</p>` : AI_JOBS.map((j) => `
-      <label class="set-job"><b>${esc(j.label)}</b><span class="set-what">${esc(j.what)}</span>
-        <select data-job="${j.key}">${modelOptions(j, picks[j.key] || "", `Default · ${shortName(jobDefault(j))}`)}</select></label>`).join("")}
-    ${nPicked ? `<button class="quiet" id="modelsReset">Put all ${nPicked === 1 ? "back" : `${nPicked} back`} to default</button>` : ""}
+    <p class="set-note">Cheap does every job and costs least. If a job comes out bad, switch it to Balanced or Best: smarter, slower and pricier. Your choices sync to your other devices.</p>
+    ${modelsErr ? `<p class="set-note">⚠️ ${esc(modelsErr)}</p>` : ""}
+    ${AI_JOBS.map((j) => `<div class="set-job"><b>${esc(j.label)}</b><span class="set-what">${esc(j.what)}</span>
+      ${modePills(j, jobMode(j.key))}<span class="set-what">${esc(modeInfo(j.kind, jobMode(j.key)))}</span></div>`).join("")}
+    ${nUp ? `<button class="quiet" id="modesReset">Put every job back on Cheap</button>` : ""}
     <h3 class="set-h set-sep">Text &amp; display</h3>`;
-  box.querySelectorAll("select[data-job]").forEach((s) => (s.onchange = () => {
-    const m = (state.models ||= {});
-    if (s.value) m[s.dataset.job] = s.value; else delete m[s.dataset.job];
-    save();
-    renderAiSettings();
-    fillModelSelects();
-    toast(`${AI_JOBS.find((j) => j.key === s.dataset.job).label}: ${s.value ? shortName(s.value) : "default"}`);
-  }));
-  const r = document.getElementById("modelsReset");
-  if (r) r.onclick = () => { state.models = {}; save(); renderAiSettings(); fillModelSelects(); toast("All AI jobs back to the default model"); };
+  const r = document.getElementById("modesReset");
+  if (r) r.onclick = () => { state.modes = {}; save(); renderAiSettings(); fillModePickers(); toast("Every AI job is back on Cheap"); };
 }
 
-// One-off pickers elsewhere in the app: <select data-models="photo">. First option = the Settings choice.
-function fillModelSelects() {
-  document.querySelectorAll("select[data-models]").forEach((s) => {
-    const job = AI_JOBS.find((j) => j.key === s.dataset.models);
-    const set = state.models?.[job.key] || jobDefault(job);
-    s.innerHTML = modelOptions(job, photoOnce, `Settings choice · ${set ? shortName(set) : "default"}`);
-    s.disabled = !MODELS;
+// Tap a mode: in Settings it sets that job's mode; in the 📸 banner (data-once) it's for this page only.
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-mode]");
+  if (!b) return;
+  const job = AI_JOBS.find((j) => j.key === b.dataset.modeJob);
+  const mode = b.dataset.mode;
+  if (b.hasAttribute("data-once")) {
+    photoOnce = mode === jobMode(job.key) ? "" : mode;
+    toast(photoOnce ? `Photos on this page: ${modeLabel(mode)}` : `Photos use your Settings choice (${modeLabel(mode)}) again`);
+  } else {
+    const m = (state.modes ||= {});
+    if (mode === "cheap") delete m[job.key]; else m[job.key] = mode;
+    save();
+    renderAiSettings();
+  }
+  fillModePickers();
+});
+
+// One-off pickers elsewhere in the app: <div data-modes="photo">.
+function fillModePickers() {
+  document.querySelectorAll("[data-modes]").forEach((d) => {
+    const job = AI_JOBS.find((j) => j.key === d.dataset.modes);
+    const cur = photoOnce || jobMode(job.key);
+    d.innerHTML = modePills(job, cur, true) + `<span class="set-what">${esc(modeInfo(job.kind, cur))}${photoOnce ? " · this page only" : ""}</span>`;
   });
 }
 
@@ -78,16 +84,17 @@ async function loadModels(force) {
   try {
     const res = await fetch("/api/models");
     const data = await res.json().catch(() => ({}));
-    if (res.status === 401) throw new Error("Log in (🔑 at the top) to choose models.");
+    if (res.status === 401) throw new Error("Log in (🔑 at the top) to see which model each mode uses.");
     if (!res.ok || data.error) throw new Error(data.error || `Couldn't load the model list (${res.status})`);
-    MODELS = data; modelsErr = "";
+    MODELS = data;
+    modelsErr = data.listOk ? "" : "Couldn't read OpenRouter's model list just now, so Balanced and Best run on the Cheap model until it can.";
   } catch (e) { modelsErr = e.message; }
   renderAiSettings();
-  fillModelSelects();
+  fillModePickers();
   return MODELS;
 }
 
-// Legible panel → Settings (loads before app.js, which calls fillModelSelects/loadModels)
+// Legible panel → Settings (loads before app.js, which calls fillModePickers/loadModels)
 (function setupSettings() {
   const lr = document.querySelector("legible-reader");
   if (!lr) return;

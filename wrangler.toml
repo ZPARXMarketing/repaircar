@@ -19,15 +19,17 @@ MODEL = "deepseek/deepseek-v4.1-flash"
 FALLBACK_MODEL = "anthropic/claude-haiku-5.5"
 # Model that can watch YouTube videos directly (Gemini)
 VIDEO_MODEL = "google/gemini-3.8-flash"
-# Model that checks each step photo really shows the part (any model that reads images)
-PHOTO_MODEL = "anthropic/claude-haiku-5.5"
+# Model that checks each step photo really shows the part (any model that reads images).
+# Gemini: strong at images and answers boxes in the [ymin,xmin,ymax,xmax] 0-1000 form the app asks for.
+# If it fails, FALLBACK_MODEL (reads images too) takes over. Settings > AI models: this is "Cheap".
+PHOTO_MODEL = "google/gemini-3.8-flash"
 
 # Preview builds (pull requests) need their own vars. Model ids only, no production resources.
 [previews.vars]
 MODEL = "deepseek/deepseek-v4.1-flash"
 FALLBACK_MODEL = "anthropic/claude-haiku-5.5"
 VIDEO_MODEL = "google/gemini-3.8-flash"
-PHOTO_MODEL = "anthropic/claude-haiku-5.5"
+PHOTO_MODEL = "google/gemini-3.8-flash"
 
 # Secrets (set in Cloudflare dashboard or `npx wrangler secret put NAME`):
 #   OPENROUTER_API_KEY  - required
