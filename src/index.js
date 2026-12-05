@@ -46,7 +46,7 @@ export default {
       if (sh) return syncOn ? sharedView(env, sh[1], sh[2] ? url.searchParams.get("k") : null) : json({ error: "Sharing is off" }, 404);
 
       // YouTube preview frames use no AI and no saved data: open to anyone (e.g. a shared copy of the app).
-      if (url.pathname === "/api/storyboard" && request.method === "POST") return json(await storyboard(await request.json()));
+      if (url.pathname === "/api/storyboard" && request.method === "POST") return json(await storyboard(env, await request.json()));
 
       // Everything else spends OpenRouter credits or reads/writes your saved jobs: log in first.
       if (env.APP_PASSWORD && !authed) return json({ error: "Log in to use this", login: true }, 401);
@@ -896,7 +896,7 @@ async function breakdown(env, { videoId, car, problem, length = "", deep = true 
   const dur = parseLength(length) || meta.lengthSeconds;
   if (dur && Array.isArray(result.steps)) {
     result.steps = result.steps
-      .map((st) => ({ ...st, t: Math.max(0, Math.round(Number(st.t) || 0)) }))
+      .map((st) => ({ ...st, t: Math.max(0, Math.round(parseLength(st.t) || Number(st.t) || 0)) }))
       .filter((st) => st.t < dur - 3)
       .sort((a, b) => a.t - b.t);
   }
@@ -1087,18 +1087,35 @@ function b64(buf) {
   return btoa(s);
 }
 
-async function storyboard({ video, times } = {}) {
+// YouTube refuses the preview-frame list from Cloudflare now and then (it varies by minute and location).
+// So: try twice, and keep each video's list in KV once we have it (2 weeks), so a refused moment later
+// still gets real frames instead of the 3-thumbnail fallback.
+async function specFor(env, video, fresh) {
+  const k = `sbspec:${video}`;
+  if (!fresh && env.STORE) { const c = await env.STORE.get(k).catch(() => null); if (c) return { spec: c, cached: true }; }
+  let err;
+  for (let i = 0; i < 2; i++) {
+    try {
+      const spec = await storyboardSpec(video);
+      if (env.STORE) await env.STORE.put(k, spec, { expirationTtl: 14 * 86400 }).catch(() => {});
+      return { spec, cached: false };
+    } catch (e) { err = e; if (i === 0) await new Promise((r) => setTimeout(r, 1500)); }
+  }
+  throw err;
+}
+
+async function storyboard(env, { video, times } = {}, fresh = false) {
   if (!/^[\w-]{11}$/.test(video || "")) throw new Error("Bad video id");
   if (!Array.isArray(times) || !times.length || times.length > 60) throw new Error("Send 1-60 times");
-  let sb;
-  try { sb = parseSpec(await storyboardSpec(video)); }
+  let sb, cached;
+  try { const got = await specFor(env, video, fresh); cached = got.cached; sb = parseSpec(got.spec); }
   catch (e) { return await thumbFrames(video, times, e); }
   const per = sb.cols * sb.rows;
   const sec = sb.interval / 1000;
   // up to 5 candidate frames per time (two before, at, two after): step times are often a few seconds
   // off, and YouTube's preview frames are small, so the AI gets more chances at a clear view of the part
   const frames = times.map((t) => {
-    const at = Math.max(0, Number(t) || 0);
+    const at = Math.max(0, parseLength(t) || Number(t) || 0);
     const mid = Math.min(sb.count - 1, Math.floor(at / sec));
     return [...new Set([mid - 2, mid - 1, mid, mid + 1, mid + 2].map((k) => Math.max(0, Math.min(sb.count - 1, k))))].map((k) => ({
       sheet: Math.floor(k / per), col: (k % per) % sb.cols, row: Math.floor((k % per) / sb.cols), at: +(k * sec).toFixed(1),
@@ -1111,7 +1128,10 @@ async function storyboard({ video, times } = {}) {
     const r = await fetch(sb.sheetUrl(n), { headers: { "user-agent": YT_HEADERS["user-agent"] } });
     if (r.ok && (r.headers.get("content-type") || "").startsWith("image/")) sheets[n] = "data:image/jpeg;base64," + b64(await r.arrayBuffer());
   }));
-  if (!Object.keys(sheets).length) throw new Error("Couldn't download the preview frames");
+  if (!Object.keys(sheets).length) {
+    if (cached) return storyboard(env, { video, times }, true); // the saved list went stale: get a fresh one
+    throw new Error("Couldn't download the preview frames");
+  }
   return { w: sb.w, h: sb.h, interval: sb.interval, frames, sheets };
 }
 

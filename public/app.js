@@ -826,6 +826,8 @@ const extraKeys = (vid, s, i) => (s?.extra || []).map((id) => `${keyOf(vid, s, i
 const stepKeys = (vid, s, i) => [keyOf(vid, s, i), ...extraKeys(vid, s, i)];
 // Every photo of a step remembers where in the video it was taken (main: s.mt, extras: s.xt[id];
 // older photos: the step's start). A step's photos always show in video order, earliest first.
+// A step time as seconds; also reads "m:ss" / "h:mm:ss" in case a model wrote a clock time.
+const secs = (t) => { if (typeof t === "string" && t.includes(":")) return t.split(":").reduce((a, x) => a * 60 + (+x || 0), 0); return Math.max(0, +t || 0); };
 const photoT = (s, id = null) => +(id == null ? s?.mt : s?.xt?.[id]) || +s?.t || 0;
 function orderedPhotos(vid, s, i) {
   const main = keyOf(vid, s, i);
@@ -1995,7 +1997,7 @@ async function cloudShots(vid, { btn = null, only = null } = {}) {
   await busy(btn, "Getting screenshots…", async (task) => {
    try {
     task.set("Getting frames from YouTube");
-    const sb = await api("/api/storyboard", { video: vid, times: todo.map((i) => steps[i].t || 0) }, { timeout: 60000 });
+    const sb = await api("/api/storyboard", { video: vid, times: todo.map((i) => secs(steps[i].t)) }, { timeout: 60000 });
     const sheets = {};
     await Promise.all(Object.entries(sb.sheets || {}).map(async ([n, src]) => { try { sheets[n] = await loadImg(src); } catch {} }));
     const cut = (f) => {
@@ -2012,7 +2014,8 @@ async function cloudShots(vid, { btn = null, only = null } = {}) {
       return { i, top, pick: top.length ? pickFrame(steps[i], top) : null };
     });
     undoMark(todo.length === 1 ? `retake of step ${todo[0] + 1}` : "screenshots fetched", vid, todo);
-    let made = 0, unclear = 0;
+    let made = 0, unclear = 0, skipped = 0;
+    const usedThumb = new Set(); // YouTube's 3 thumbnails: each may go to one step at most, never copied across steps
     for (const [n, { i, top, pick }] of jobs.entries()) {
       task.set(`AI picking photos · ${n + 1} of ${jobs.length}`);
       const s = steps[i], key = shotKey(vid, i);
@@ -2020,23 +2023,28 @@ async function cloudShots(vid, { btn = null, only = null } = {}) {
       if (!top.length) continue;
       const r = await pick;
       let img = null;
-      if (r?.best && top[r.best - 1]) {
+      if (sb.approx) {
+        // YouTube's 3 thumbnails (no preview frames): only one the AI says shows this step, and only once
+        const f = r?.best && top[r.best - 1];
+        if (!f || usedThumb.has(f.at)) { skipped++; continue; }
+        usedThumb.add(f.at);
+        img = f.full; s.unsure = true; delete s.box; unclear++;
+      }
+      else if (r?.best && top[r.best - 1]) {
         img = top[r.best - 1].full; s.box = r.box;
-        // YouTube's 3 thumbnails (no preview frames): not at the step's exact time
-        if (sb.approx) { s.unsure = true; delete s.box; unclear++; }
       }
       else {
         // AI unsure (or unavailable): keep the frame at the step's time anyway; ↻ Retake tries again
-        img = top[sb.approx ? 0 : Math.floor(top.length / 2)].full;
-        if (r || sb.approx) { s.unsure = true; delete s.box; unclear++; }
+        img = top[Math.floor(top.length / 2)].full;
+        if (r) { s.unsure = true; delete s.box; unclear++; }
       }
       if (img) { if (only?.length === 1) await keepAsExtra(vid, i); const at = top?.find((x) => x.full === img)?.at; if (await shotPut(key, img, only?.length !== 1) && Number.isFinite(at)) s.mt = +(+at).toFixed(1); made++; }
       // no clear view: keep whatever photo the step already has (it may be the only good copy)
     }
     save();
     delete capFail[vid];
-    if (!made && !unclear) throw new Error("YouTube sent no usable frames for this video");
-    if (sb.approx) toast(`YouTube didn't share this video's preview frames, so ${unclear} step${unclear === 1 ? "" : "s"} got the closest of its 3 thumbnails (marked "may be unclear"). 🖥 Sharper takes exact ones on a computer.`, 9000);
+    if (sb.approx) toast(`YouTube didn't share this video's preview frames this time, only its 3 thumbnails. ${made ? `${made} step${made === 1 ? "" : "s"} got the thumbnail that shows ${made === 1 ? "it" : "them"} (marked "may be unclear")` : "None of them showed a step"}; ${skipped} kept ${skipped === 1 ? "its" : "their"} old photo. Try again later, or 🖥 Sharper on a computer.`, 10000);
+    else if (!made && !unclear) throw new Error("YouTube sent no usable frames for this video");
     else toast(`${made} screenshot${made === 1 ? "" : "s"} saved ✔${unclear ? ` – ${unclear} may be unclear; tap ↻ Retake on one to try again` : ""}`, 6000);
    } catch (e) {
     capFail[vid] = e.message;
