@@ -1826,12 +1826,15 @@ async function ensureCapture() {
 
 function grabPlayerFrame(el = $(".player")) {
   const rect = el.getBoundingClientRect();
-  const sx = capVideo.videoWidth / window.innerWidth;
-  const sy = capVideo.videoHeight / window.innerHeight;
+  // The browser may fit the tab into the capture size with black bars (when the window's shape isn't
+  // 16:9), so find where the page sits inside the frame instead of stretching it to the frame's edges.
+  const vw = capVideo.videoWidth, vh = capVideo.videoHeight, W = window.innerWidth, H = window.innerHeight;
+  const k = Math.min(vw / W, vh / H);
+  const ox = (vw - W * k) / 2, oy = (vh - H * k) / 2;
   const c = document.createElement("canvas");
-  c.width = Math.min(1920, Math.round(rect.width * sx));
-  c.height = Math.round((c.width * 9) / 16);
-  c.getContext("2d").drawImage(capVideo, rect.left * sx, rect.top * sy, rect.width * sx, rect.height * sy, 0, 0, c.width, c.height);
+  c.width = Math.min(1920, Math.round(rect.width * k));
+  c.height = Math.round((c.width * rect.height) / rect.width);
+  c.getContext("2d").drawImage(capVideo, ox + rect.left * k, oy + rect.top * k, rect.width * k, rect.height * k, 0, 0, c.width, c.height);
   return c;
 }
 
