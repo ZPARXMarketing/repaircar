@@ -235,7 +235,7 @@ function updateLoginBtn() {
 }
 
 // Which Settings > AI models job each AI call belongs to (settings.js). Its mode rides along as body.mode.
-const AI_JOB_OF = { "/api/diagnose": "chat", "/api/ask": "chat", "/api/videos": "search", "/api/breakdown": "video", "/api/stepinfo": "video", "/api/pickframe": "photo", "/api/prices": "parts", "/api/jobsteps": "steps" };
+const AI_JOB_OF = { "/api/diagnose": "chat", "/api/ask": "chat", "/api/videos": "search", "/api/breakdown": "video", "/api/stepinfo": "video", "/api/pickframe": "photo", "/api/namestep": "photo", "/api/prices": "parts", "/api/jobsteps": "steps" };
 async function api(path, body, { timeout = 120000, tries = 0 } = {}) {
   const mode = state.modes?.[AI_JOB_OF[path]];
   if (mode && body && !body.mode) body = { ...body, mode };
@@ -1066,6 +1066,7 @@ function renderBreakdown() {
             ${cap ? `<button data-snap="${i}" title="Add the frame showing in the player to this step">📸 Snap to this step</button>` : ""}
             <button data-save="${i}">⭐ Save</button>
             ${SHARE ? "" : `<button data-retake="${i}" title="Get this step's screenshot again">↻ Retake</button>`}
+            ${!SHARE && orderedPhotos(v.id, s, i).length > 1 ? `<button class="quiet" data-split="${i}" title="One step per photo, in video order (the AI names them)">✂ Split into steps</button>` : ""}
             ${cap && !SHARE ? `<button data-redo="${i}" title="Play this step and pick its photo yourself (replaces the main photo)">🎯 Redo myself</button>` : ""}
             ${photos[shotKey(v.id, i)] ? `<button data-dl="${i}">⬇ Download</button>` : ""}
             ${SHARE ? "" : `<button class="quiet" data-edit="${i}">✏️ Edit</button><button class="quiet" data-addafter="${i}">➕ Step after</button><button class="quiet" data-rmstep="${i}">🗑 Remove step</button>`}
@@ -1091,6 +1092,7 @@ function renderBreakdown() {
   if ($("#captureAll")) $("#captureAll").onclick = (e) => captureVideo(v.id, { btn: e.currentTarget });
   if ($("#captureManual")) $("#captureManual").onclick = () => manualCapture(v.id);
   el.querySelectorAll("[data-retake]").forEach((n) => (n.onclick = () => reshoot(v.id, [+n.dataset.retake], n)));
+  el.querySelectorAll("[data-split]").forEach((n) => (n.onclick = () => splitStep(v.id, +n.dataset.split)));
   el.querySelectorAll("[data-redo]").forEach((n) => (n.onclick = () => manualCapture(v.id, { redo: +n.dataset.redo })));
   if ($("#photoMode")) {
     fillModePickers();
@@ -2239,6 +2241,61 @@ async function waitPlaying(timeout = 6000) {
 // spot, off = it keeps playing from where it is. Free play (G): photos go to the step the video is on.
 // Space pause/play · ←/→ 5 s (paused 1 s, Shift ¼ s) · −/+ speed · M sound · Z undo last · Esc done.
 let manual = null;
+
+// New steps made from photos (➕ in the snap screen, ✂ Split): list [{t, img}] -> the new step objects.
+// Each starts at its photo's time (synced) with that photo; titles stay blank for nameStepsAi.
+async function insertSteps(vid, list, label) {
+  const made = list.map(({ t }) => ({ t: Math.round(+t || 0), start: +(+t || 0).toFixed(1), sync: true, title: "", detail: "", custom: true, pid: newPid(), mt: +(+t || 0).toFixed(1) }));
+  editSteps(vid, label, (steps) => {
+    const old = [...steps];
+    made.forEach((x) => steps.splice(stepSlot(steps, x.t), 0, x));
+    return old.map((o) => steps.indexOf(o));
+  });
+  const steps = state.breakdowns[vid].data.steps;
+  for (const [k, x] of made.entries()) await photoPut(keyOf(vid, x, steps.indexOf(x)), list[k].img);
+  save();
+  return made;
+}
+// The photo AI names steps you made from photos (title, what to do, what's in the photo), one at a time.
+async function nameStepsAi(vid, made) {
+  const b = state.breakdowns?.[vid]?.data;
+  if (!b || !LOGGED_IN) return;
+  let n = 0;
+  for (const x of made) {
+    const i = b.steps.indexOf(x), img = i >= 0 && photos[keyOf(vid, x, i)];
+    if (!img || x.title) continue;
+    try {
+      const r = await api("/api/namestep", { car: state.car, problem: state.problem, frame: shrink(await loadImg(img), 768, 0.7),
+        before: b.steps[i - 1]?.title || "", after: b.steps[i + 1]?.title || "" }, { timeout: 90000 });
+      if (!x.title && r.title) {
+        Object.assign(x, { title: r.title, detail: r.detail || "", ...(r.look_at ? { look_at: r.look_at } : {}) });
+        if (stepEditing === `${vid}:${x.pid}`) stepEditing = null;
+        n++; save();
+        if (!capturing) renderAll();
+      }
+    } catch {}
+  }
+  if (n && !capturing) toast(`✨ The AI named ${n} new step${n === 1 ? "" : "s"} from ${n === 1 ? "its photo" : "their photos"} – ✏️ Edit to change`, 6000);
+}
+// ✂ Split: a step that got many photos becomes one step per photo (in video order); the first stays here.
+async function splitStep(vid, i) {
+  const b = state.breakdowns?.[vid]?.data, s = b?.steps?.[i];
+  const all = s ? orderedPhotos(vid, s, i) : [];
+  if (all.length < 2) return toast("This step has only one photo");
+  if (!confirm(`Make ${all.length - 1} new step${all.length === 2 ? "" : "s"} from this step's photos (one per photo, in video order)? The AI names them. ↶ Undo puts it back.`)) return;
+  const imgs = all.map((x) => ({ t: x.t, img: photos[x.key] }));
+  const extras = (s.extra || []).map((id) => extraKey(vid, i, id));
+  const made = await insertSteps(vid, imgs.slice(1), `step ${i + 1} split into ${all.length} steps`);
+  const k = b.steps.indexOf(s), mk = keyOf(vid, s, k);
+  for (const key of extras) await photoDel(key, { cloud: true });
+  delete s.extra; delete s.xt; delete s.box; delete s.unsure;
+  if (photos[mk] !== imgs[0].img) await photoPut(mk, imgs[0].img);
+  if (Number.isFinite(+imgs[0].t)) s.mt = +imgs[0].t;
+  save();
+  renderAll();
+  toast(`✂ ${made.length} new step${made.length === 1 ? "" : "s"} made – the AI is naming them…`, 6000);
+  nameStepsAi(vid, made);
+}
 // redo = one step's index: open on that step; its first photo replaces the step's main one.
 async function manualCapture(vid, { redo = null } = {}) {
   if (capturing) return toast("Already taking screenshots. One at a time: it uses this tab's player.", 6000);
@@ -2247,6 +2304,7 @@ async function manualCapture(vid, { redo = null } = {}) {
   const { video: v, data: b } = entry;
   const steps = b.steps || [];
   if (!steps.length) return toast("This video has no steps yet");
+  const redoS = redo != null ? steps[redo] : null; // the step object: its index moves if steps are added
   try { await ensureCapture(); } catch (e) { return toast("Capture cancelled: " + e.message); }
   capturing = true;
   if (view !== "job") go("job");
@@ -2273,6 +2331,8 @@ async function manualCapture(vid, { redo = null } = {}) {
       <button data-m="play" title="Pause / play (Space)">⏸ Pause</button>
       <button data-m="fwd" title="Forward (→: 1 s when paused, 5 s when playing)">5s ▶</button>
       <button data-m="mode" title="Guided (jumps step to step) or free play (G)">🧭 Guided</button>
+      <button data-m="newstep" title="Photo as a NEW step starting now, for moments the list is missing (N)">➕📸 New step <kbd>N</kbd></button>
+      <button data-m="newmode" title="On: every photo makes a new step (X)">Every photo = new step: off</button>
       <button data-m="auto" title="On: Next jumps to the next step's guessed spot. Off: the video keeps playing from where it is (J)">Auto-jump: on</button>
       <button data-m="ptback" title="Back to the previous jump point, same step ([)">⤺ Jump pt</button>
       <button data-m="ptfwd" title="On to the next jump point, same step (])">Jump pt ⤻</button>
@@ -2289,7 +2349,9 @@ async function manualCapture(vid, { redo = null } = {}) {
   const ro = new ResizeObserver(fit); ro.observe(bar); fit();
 
   const taken = []; // [{i, key, id, mark}] this session, for Z
-  const perStep = {};
+  const per = new Map(); // step object -> photos taken of it here (objects: new steps shift the indexes)
+  const perStep = new Proxy({}, { get: (_, k) => per.get(steps[k]) || 0, set: (_, k, n) => (per.set(steps[k], n), true) });
+  let newMode = false;
   const order = steps.map((x, i) => ({ i, t: +x.t || 0 })).sort((a, b) => a.t - b.t || a.i - b.i);
   // Step times mark the clearest moment and often run late, so guided jumps land `lead` seconds early
   // (or on the step's own start time, when the AI gave one). Each first photo of a step you take after
@@ -2351,7 +2413,7 @@ async function manualCapture(vid, { redo = null } = {}) {
   };
   const jump = (t) => { jumpT = Math.max(0, t); jumpedAt = Date.now(); player.seekTo(jumpT, true); setTimeout(paint, 150); };
   const keysHint = () => (bar.querySelector(".man-keys").textContent = guided
-    ? "S or click = 📸 for this step (take as many as you like; the first one marks where the step is) · D next step · A previous · Space pause · ←/→ 5 s (paused 1 s) · J auto-jump on/off · −/+ speed · G free play · Z undo · Esc done"
+    ? "S or click = 📸 for this step (take as many as you like; the first one marks where the step is) · N = 📸 as a new step · X every photo = new step · D next step · A previous · Space pause · ←/→ 5 s (paused 1 s) · J auto-jump on/off · −/+ speed · G free play · Z undo · Esc done"
     : "S or click = 📸 for the step it's on · Space pause · ←/→ 5 s (paused 1 s) · A/D step · −/+ speed · G guided · Z undo · Esc done");
   const paused = () => player.getPlayerState?.() !== YT.PlayerState.PLAYING && player.getPlayerState?.() !== YT.PlayerState.BUFFERING;
   const goStep = (p, { go = autoJump } = {}) => {
@@ -2364,6 +2426,15 @@ async function manualCapture(vid, { redo = null } = {}) {
     } else paint();
   };
   const toStep = (d) => goStep(order.findIndex((x) => x.i === cur) + d);
+  // after steps were added/removed: indexes moved, so rebuild the order and stay on the same step
+  const reorder = (keep) => {
+    order.length = 0;
+    steps.forEach((x, i) => order.push({ i, t: +x.t || 0 }));
+    order.sort((a, b) => a.t - b.t || a.i - b.i);
+    gi = Math.max(0, order.findIndex((o) => steps[o.i] === keep));
+    cur = order[gi]?.i ?? 0;
+    snapStep = { vid: v.id, i: cur };
+  };
   // Every spot it jumped to (and every step's landing spot): ⤺/⤻ move the video between them without
   // changing the step, for when a late step's jump lands on the wrong part.
   const hist = [];
@@ -2376,7 +2447,7 @@ async function manualCapture(vid, { redo = null } = {}) {
     jump(p);
     msg(`${d < 0 ? "⤺" : "⤻"} ${fmtTime(p)}${guided ? ` · photos still go to step ${cur + 1}` : ""}`);
   };
-  const snap = async () => {
+  const snap = async (asNew = false) => {
     if (busySnap || !playerReady) return;
     busySnap = true;
     try {
@@ -2388,13 +2459,29 @@ async function manualCapture(vid, { redo = null } = {}) {
       const t = now(), i = guided ? order[gi].i : snapTarget(v.id, steps, t);
       const c = grabPlayerFrame();
       if (isBlank(c)) return msg("That frame is black – let the video play a moment and try again");
+      if (asNew || newMode) { // ➕ a new step starting now, with this photo
+        const img = c.toDataURL("image/jpeg", 0.9);
+        const [ns] = await insertSteps(v.id, [{ t, img }], `step added at ${fmtTime(t)}`);
+        const mark = undoStack[undoStack.length - 1];
+        reorder(ns);
+        per.set(ns, 1);
+        taken.push({ s: ns, key: keyOf(v.id, ns, steps.indexOf(ns)), id: null, mark, made: true });
+        const im = bar.querySelector(".man-last");
+        im.src = img; im.classList.remove("hidden");
+        im.classList.remove("go"); void im.offsetWidth; im.classList.add("go");
+        msg(`➕ New step ${steps.indexOf(ns) + 1} at ${fmtTime(t)} · the AI will name it from the photo`);
+        btn("undo").disabled = false;
+        nameStepsAi(v.id, [ns]);
+        paint();
+        return;
+      }
       const first = guided && !perStep[i]; // first photo of this step here: it also marks where the step is
       undoMark(first ? `step ${i + 1} photo + its place` : `photo snapped to step ${i + 1}`, v.id, [i], { whole: first });
       const mark = undoStack[undoStack.length - 1];
       const img = c.toDataURL("image/jpeg", 0.9);
       let r, old = null;
       const mk = shotKey(v.id, i);
-      if (redo === i && !perStep[i] && goodShot(mk)) { // redo: replace this step's main photo (Z puts it back)
+      if (redoS === steps[i] && !perStep[i] && goodShot(mk)) { // redo: replace this step's main photo (Z puts it back)
         old = { img: photos[mk], mt: steps[i].mt };
         steps[i].mt = +(+t).toFixed(1);
         delete steps[i].unsure; delete steps[i].box;
@@ -2402,9 +2489,9 @@ async function manualCapture(vid, { redo = null } = {}) {
         save();
         r = { n: orderedPhotos(v.id, steps[i], i).length, key: mk, id: null };
       } else r = await addSnap(v.id, i, img, t);
-      const timing = first ? steps.map((x) => [x.t, x.start, x.sync]) : null; // Z puts the step times back too
+      const timing = first ? steps.map((x) => [x, x.t, x.start, x.sync]) : null; // Z puts the step times back too
       const shifted = first ? setStart(i, t) : "";
-      taken.push({ i, ...r, mark, old, timing });
+      taken.push({ s: steps[i], ...r, mark, old, timing });
       perStep[i] = (perStep[i] || 0) + 1;
       // feedback stays in the bar: anything drawn over the video would end up in the next photo
       const im = bar.querySelector(".man-last");
@@ -2420,36 +2507,45 @@ async function manualCapture(vid, { redo = null } = {}) {
   const unsnap = async () => {
     const x = taken.pop();
     if (!x) return;
-    const s = steps[x.i];
-    if (x.old) { // a redo: put the old photo back
-      if (x.old.mt != null) s.mt = x.old.mt; else delete s.mt;
-      await photoPut(x.key, x.old.img);
-    } else {
-      if (x.id) {
-        s.extra = (s.extra || []).filter((id) => id !== x.id);
-        if (s.xt) delete s.xt[x.id];
-      } else delete s.mt;
+    const s = x.s;
+    let n = steps.indexOf(s);
+    if (x.made) { // a step made from this photo: take the step away again
+      const keep = steps[cur] === s ? null : steps[cur];
+      editSteps(v.id, "new step removed", (list) => { const old = [...list]; list.splice(list.indexOf(s), 1); return old.map((o) => list.indexOf(o)); });
+      undoStack.pop(); // editSteps' own mark
       await photoDel(x.key, { cloud: true });
-    }
-    perStep[x.i]--;
-    if (x.timing) { // it was the photo that marked the step: put every step's time back
-      x.timing.forEach(([t0, st, sy], k) => { const y = steps[k]; if (!y) return; y.t = t0; if (st == null) delete y.start; else y.start = st; if (sy) y.sync = sy; else delete y.sync; });
-      order.forEach((o) => (o.t = +steps[o.i].t || 0));
-      order.sort((a, b) => a.t - b.t || a.i - b.i);
-      if (guided) gi = Math.max(0, order.findIndex((o) => o.i === x.i));
+      per.delete(s);
+      reorder(keep || steps[Math.max(0, n - 1)]); // back to the step before it
+    } else {
+      if (x.old) { // a redo: put the old photo back
+        if (x.old.mt != null) s.mt = x.old.mt; else delete s.mt;
+        await photoPut(x.key, x.old.img);
+      } else {
+        if (x.id) {
+          s.extra = (s.extra || []).filter((id) => id !== x.id);
+          if (s.xt) delete s.xt[x.id];
+        } else delete s.mt;
+        await photoDel(x.key, { cloud: true });
+      }
+      per.set(s, (per.get(s) || 1) - 1);
+      if (x.timing) { // it was the photo that marked the step: put every step's time back
+        x.timing.forEach(([y, t0, st, sy]) => { y.t = t0; if (st == null) delete y.start; else y.start = st; if (sy) y.sync = sy; else delete y.sync; });
+        reorder(guided ? s : steps[cur]);
+      }
     }
     if (undoStack[undoStack.length - 1] === x.mark) { undoStack.pop(); updateUndoBtn(); }
     save();
     const im = bar.querySelector(".man-last"), prev = taken[taken.length - 1];
     if (prev) im.src = photos[prev.key]; else im.classList.add("hidden");
     btn("undo").disabled = !taken.length;
-    msg(`↶ Removed the last photo from step ${x.i + 1}`);
+    msg(x.made ? `↶ Removed the new step` : `↶ Removed the last photo from step ${n + 1}`);
     paint();
   };
   let finish;
   const done = new Promise((r) => (finish = r));
   const act = {
-    snap: () => snap(), done: () => finish(), undo: unsnap,
+    snap: () => snap(), newstep: () => snap(true), done: () => finish(), undo: unsnap,
+    newmode: () => { newMode = !newMode; btn("newmode").textContent = `Every photo = new step: ${newMode ? "on" : "off"}`; btn("newmode").classList.toggle("primary", newMode); msg(newMode ? "➕ Every photo now makes a new step (the AI names each)" : "Photos go to the step shown again"); },
     auto: () => { autoJump = !autoJump; localStorage.setItem("manAutoJump", autoJump ? "1" : "0"); btn("auto").textContent = `Auto-jump: ${autoJump ? "on" : "off"}`; msg(autoJump ? "Next jumps to the next step's guessed spot" : "Next keeps the video playing from here"); },
     play: () => (player.getPlayerState() === YT.PlayerState.PLAYING ? player.pauseVideo() : player.playVideo(), setTimeout(paint, 150)),
     back: (k) => jump(now() - (k ?? (paused() ? 1 : 5))), fwd: (k) => jump(now() + (k ?? (paused() ? 1 : 5))),
@@ -2475,7 +2571,7 @@ async function manualCapture(vid, { redo = null } = {}) {
     if (e.metaKey || e.ctrlKey || e.altKey) { if (e.key.toLowerCase() === "z") { e.preventDefault(); e.stopImmediatePropagation(); unsnap(); } return; }
     const k = e.key.toLowerCase();
     const step = () => (paused() ? (e.shiftKey ? 0.25 : 1) : e.shiftKey ? 1 : 5);
-    const f = { " ": act.play, enter: snap, s: snap, d: act.next, a: act.prev, j: act.auto, g: act.mode, p: act.play, k: act.play, arrowleft: () => act.back(step()), arrowright: () => act.fwd(step()),
+    const f = { " ": act.play, enter: snap, s: snap, d: act.next, a: act.prev, j: act.auto, n: () => snap(true), x: act.newmode, g: act.mode, p: act.play, k: act.play, arrowleft: () => act.back(step()), arrowright: () => act.fwd(step()),
       arrowup: act.prev, arrowdown: act.next, "[": () => toPoint(-1), "]": () => toPoint(1), m: act.mute, "-": () => setSpeed(sp + 1), _: () => setSpeed(sp + 1), "=": () => setSpeed(sp - 1), "+": () => setSpeed(sp - 1), z: unsnap, u: unsnap, escape: act.done }[k];
     if (!f) return;
     e.preventDefault(); e.stopImmediatePropagation();
@@ -2487,7 +2583,7 @@ async function manualCapture(vid, { redo = null } = {}) {
   try {
     await makePlayer(v.id, { force: true, clean: true });
     smooth = false;
-    const a = redo != null && steps[redo] ? redo : snapStep?.vid === v.id && steps[snapStep.i] ? snapStep.i : order[0].i; // start where you last pressed ▶, else the first step
+    const a = redoS ? steps.indexOf(redoS) : snapStep?.vid === v.id && steps[snapStep.i] ? snapStep.i : order[0].i; // start where you last pressed ▶, else the first step
     goStep(order.findIndex((x) => x.i === a), { go: true }); // the first step always jumps
     player.playVideo();
     tick = setInterval(paint, 250);
@@ -2504,8 +2600,8 @@ async function manualCapture(vid, { redo = null } = {}) {
     if (capStream?.active) capStream.getTracks().forEach((t) => t.stop());
     await makePlayer(v.id, { force: true }); // back to the normal player
     renderBreakdown(); renderVideos();
-    const nSteps = Object.values(perStep).filter((n) => n > 0).length;
-    toast(redo != null && taken.length ? `📸 Step ${redo + 1} redone ✔ (↶ Undo puts the old photo back)` : taken.length ? `📸 ${taken.length} photo${taken.length === 1 ? "" : "s"} added to ${nSteps} step${nSteps === 1 ? "" : "s"} ✔` : "No photos taken", 5000);
+    const nSteps = [...per.values()].filter((n) => n > 0).length, nNew = taken.filter((x) => x.made).length;
+    toast(redoS && taken.length ? `📸 Step ${steps.indexOf(redoS) + 1} redone ✔ (↶ Undo puts the old photo back)` : taken.length ? `📸 ${taken.length} photo${taken.length === 1 ? "" : "s"} added to ${nSteps} step${nSteps === 1 ? "" : "s"}${nNew ? ` (${nNew} new, the AI is naming them)` : ""} ✔` : "No photos taken", 5000);
   }
 }
 
