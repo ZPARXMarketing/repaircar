@@ -2224,6 +2224,7 @@ async function manualCapture(vid) {
       <button data-m="fwd" title="Forward (→: 1 s when paused, 5 s when playing)">5s ▶</button>
       <button data-m="next" title="Next step (↓)">Step ⏭</button>
       <button data-m="mode" title="Guided (jumps step to step) or free play (G)">🧭 Guided</button>
+      <button data-m="lead" title="How many seconds before each step's time to land (it also learns this from your rewinds)">⏪ 3s early</button>
       <button data-m="speed" title="Speed: 1× → ½× → ¼× (− / +)">1×</button>
       <button data-m="mute" title="Sound on/off (M)">🔇</button>
       <button data-m="undo" title="Undo the last photo (Z)" disabled>↶ Undo</button>
@@ -2237,6 +2238,15 @@ async function manualCapture(vid) {
   const taken = []; // [{i, key, id, mark}] this session, for Z
   const perStep = {};
   const order = steps.map((x, i) => ({ i, t: +x.t || 0 })).sort((a, b) => a.t - b.t || a.i - b.i);
+  // Step times mark the clearest moment and often run late, so guided jumps land `lead` seconds early
+  // (or on the step's own start time, when the AI gave one). Each first photo of a step you take after
+  // rewinding teaches it how early this video needs (kept per video on this device).
+  const LEADS = [0, 3, 6, 10, 15];
+  const leadKey = "manLead:" + v.id;
+  let lead = Number.isFinite(+localStorage.getItem(leadKey)) && localStorage.getItem(leadKey) != null ? +localStorage.getItem(leadKey) : 3;
+  const offs = []; // seconds you went back from a step's time before its first photo, this session
+  const landAt = (i) => { const x = steps[i], st = Number.isFinite(+x.start) && x.start != null && +x.start <= +x.t ? +x.start : null; return Math.max(0, st != null ? st - 1 : (+x.t || 0) - lead); };
+  const setLead = (n, why) => { lead = Math.max(0, Math.min(30, Math.round(n))); localStorage.setItem(leadKey, lead); btn("lead").textContent = `⏪ ${lead}s early`; if (why) msg(why); };
   let cur = 0, muted = true, busySnap = false, sp = 0;
   let guided = true, gi = 0, jumpedAt = 0, jumpT = 0; // guided: order[gi] is the step on screen; when/where we last jumped
   const SPEEDS = [1, 0.5, 0.25]; // slow motion makes the right moment easier to hit
@@ -2269,7 +2279,7 @@ async function manualCapture(vid) {
   const goStep = (p) => {
     gi = Math.max(0, Math.min(order.length - 1, p));
     snapStep = { vid: v.id, i: order[gi].i };
-    jump(guided ? order[gi].t : order[gi].t - 1); // guided: right on the step's moment, so you can snap at once
+    jump(landAt(order[gi].i));
     if (player.getPlayerState() !== YT.PlayerState.PLAYING) player.playVideo();
   };
   const toStep = (d) => goStep(order.findIndex((x) => x.i === cur) + d);
@@ -2290,6 +2300,15 @@ async function manualCapture(vid) {
       const img = c.toDataURL("image/jpeg", 0.9);
       const r = await addSnap(v.id, i, img, t);
       taken.push({ i, ...r, mark });
+      if (guided && !perStep[i]) { // first photo of this step: learn how far before the step's time it really was
+        const off = (+steps[i].t || 0) - t;
+        if (off > -10 && off < 40 && steps[i].start == null) {
+          offs.push(off);
+          const m = [...offs].sort((a, b) => a - b)[offs.length >> 1];
+          const want = Math.max(0, Math.round(m + 1));
+          if (offs.length >= 2 && Math.abs(want - lead) >= 2) setLead(want, `⏪ Steps in this video run late: jumping ${want}s early from now on`);
+        }
+      }
       perStep[i] = (perStep[i] || 0) + 1;
       // feedback stays in the bar: anything drawn over the video would end up in the next photo
       const im = bar.querySelector(".man-last");
@@ -2332,6 +2351,7 @@ async function manualCapture(vid) {
     back: (k) => jump(now() - (k ?? (paused() ? 1 : 5))), fwd: (k) => jump(now() + (k ?? (paused() ? 1 : 5))),
     prev: () => toStep(-1), next: () => toStep(1),
     speed: () => setSpeed((sp + 1) % SPEEDS.length),
+    lead: () => { setLead(LEADS.find((x) => x > lead) ?? 0, null); msg(`Jumps land ${lead}s before each step's time`); if (guided) goStep(gi); },
     mode: () => {
       guided = !guided;
       if (guided) gi = Math.max(0, order.findIndex((x) => x.i === cur)); else snapStep = { vid: v.id, i: cur };
@@ -2344,6 +2364,7 @@ async function manualCapture(vid) {
   bar.querySelectorAll("[data-m]").forEach((n) => (n.onclick = (e) => { e.currentTarget.blur(); act[n.dataset.m](); }));
   shield.addEventListener("click", (e) => snap(e.shiftKey));
   keysHint();
+  btn("lead").textContent = `⏪ ${lead}s early`;
   const keys = (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey) { if (e.key.toLowerCase() === "z") { e.preventDefault(); e.stopImmediatePropagation(); unsnap(); } return; }
     const k = e.key.toLowerCase();

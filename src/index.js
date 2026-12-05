@@ -842,6 +842,7 @@ const STEPS_SCHEMA = `Return ONLY JSON:
   "specs": ["torque specs, fluid capacities, gaps etc. mentioned"],
   "steps": [
     {
+      "start": seconds_into_video_as_integer when this step BEGINS: the moment the narrator starts saying what this step is, or the hands first move on to it (listen to the audio),
       "t": seconds_into_video_as_integer,
       "title": "short step title",
       "detail": "what to do",
@@ -852,7 +853,7 @@ const STEPS_SCHEMA = `Return ONLY JSON:
   ]
 }
 Think like someone pausing the video to take a screenshot of each important moment: every bolt location, connector, clip, part orientation, and before/after view.
-Make 8-25 steps in order. Pick t where the key part is clearly in frame (hands not covering it), not when the narrator just talks.`;
+Make 8-25 steps in order. Pick t where the key part is clearly in frame (hands not covering it), not when the narrator just talks. start is never after t, and never before the previous step's t.`;
 
 async function breakdown(env, { videoId, car, problem, length = "", deep = true }) {
   if (!/^[\w-]{11}$/.test(videoId || "")) throw new Error("Bad video id");
@@ -896,7 +897,11 @@ async function breakdown(env, { videoId, car, problem, length = "", deep = true 
   const dur = parseLength(length) || meta.lengthSeconds;
   if (dur && Array.isArray(result.steps)) {
     result.steps = result.steps
-      .map((st) => ({ ...st, t: Math.max(0, Math.round(parseLength(st.t) || Number(st.t) || 0)) }))
+      .map((st) => {
+        const t = Math.max(0, Math.round(parseLength(st.t) || Number(st.t) || 0));
+        const s0 = st.start == null ? null : Math.round(parseLength(st.start) || Number(st.start));
+        return { ...st, t, start: Number.isFinite(s0) && s0 >= 0 && s0 <= t && t - s0 <= 60 ? s0 : null }; // when the step begins (guided photos land here)
+      })
       .filter((st) => st.t < dur - 3)
       .sort((a, b) => a.t - b.t);
   }
