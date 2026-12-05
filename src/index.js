@@ -8,6 +8,7 @@
 //   POST /api/prices     -> estimated price range per part (AI estimate, no live store prices)
 //   POST /api/storyboard -> real frames of a YouTube video at given times (YouTube's storyboard images, no AI)
 //   POST /api/jobsteps   -> one shared "Job steps" list matched across several videos' steps (Workbench sync)
+//   GET  /api/spend      -> OpenRouter credits spent today / this week / this month (UTC, from the key's usage)
 //   GET  /api/config     -> whether a password is required / sync is on
 //   GET  /api/models     -> OpenRouter's live model list + the server default for each AI job (Settings picker)
 //   GET|PUT /api/sync, GET|PUT|DELETE /api/photo, POST /api/share  -> cloud sync (KV)
@@ -58,6 +59,7 @@ export default {
 
       if (!env.OPENROUTER_API_KEY) return json({ error: "OPENROUTER_API_KEY is not set on the server" }, 500);
       if (url.pathname === "/api/models" && request.method === "GET") return json(await models(env));
+      if (url.pathname === "/api/spend") return json(await spend(env));
       if (request.method !== "POST") return json({ error: "POST only" }, 405);
 
       const body = await request.json();
@@ -1010,4 +1012,13 @@ async function thumbFrames(video, times, cause) {
   const out = {};
   for (const n of have) out[n] = sheets[n].src;
   return { w: big ? 1280 : 480, h: big ? 720 : 360, interval: 0, frames, sheets: out, approx: true, why: cause?.why || [] };
+}
+
+// OpenRouter spend for this app's key. OpenRouter counts days/weeks/months in UTC; weeks start Monday.
+async function spend(env) {
+  const res = await fetch("https://openrouter.ai/api/v1/key", { headers: { authorization: `Bearer ${env.OPENROUTER_API_KEY}` } });
+  if (!res.ok) throw new Error(`OpenRouter usage unavailable (${res.status})`);
+  const d = (await res.json()).data || {};
+  const num = (v) => (typeof v === "number" ? v : null);
+  return { day: num(d.usage_daily), week: num(d.usage_weekly), month: num(d.usage_monthly), total: num(d.usage), left: num(d.limit_remaining) };
 }
