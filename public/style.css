@@ -418,8 +418,10 @@ button.bn-rate { flex: none; font-size: 1em; white-space: nowrap; }
 .searched summary { cursor: pointer; min-height: var(--target-min); display: flex; align-items: center; }
 
 /* ---------- 🎯 Pick photos myself: bar on top, video below, click the video = photo ---------- */
-.player-wrap.capturing.manual { padding-top: 96px; }
-.player-wrap.capturing.manual .player { width: min(100vw, calc((100vh - 96px) * 16 / 9)); }
+/* --barh = the bar's real height (it wraps on narrow windows): the video starts below it, never under it,
+   or the bar would end up in the photos */
+.player-wrap.capturing.manual { padding-top: var(--barh, 96px); }
+.player-wrap.capturing.manual .player { width: min(100vw, calc((100vh - var(--barh, 96px)) * 16 / 9)); }
 .shield.manual { cursor: crosshair; }
 .man-bar { position: fixed; top: 0; left: 0; right: 0; z-index: 61; min-height: 96px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--space-3); padding: 6px 64px 6px var(--space-3); background: #000; color: #fff; } /* right: room for the ⚙ button */
 .man-step { flex: 1 1 320px; min-width: 0; font-size: var(--t-lg, 1.15rem); line-height: 1.3; }
@@ -433,3 +435,7 @@ button.bn-rate { flex: none; font-size: 1em; white-space: nowrap; }
 .man-last.go { animation: manflash .5s ease-out; }
 @keyframes manflash { from { transform: scale(1.25); box-shadow: 0 0 0 6px #fff; } to { transform: none; box-shadow: none; } }
 .man-btns [data-m="snap"] { min-width: 120px; font-size: 1.1em; }
+.man-nav { display: flex; gap: 4px; }
+.man-nav button { min-height: 52px; font-size: 1.05em; font-weight: 600; }
+.man-bar kbd { display: inline-block; padding: 0 5px; border: 1px solid currentColor; border-radius: 4px; font: inherit; font-size: .8em; opacity: .8; }
+.man-btns .snapbtn { background: #fff; color: #000; border-color: #fff; font-weight: 700; }

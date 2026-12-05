@@ -1032,7 +1032,7 @@ function renderBreakdown() {
     <div class="banner">
         <div><b>📸 ${!nPhotos ? "This video has no screenshots yet" : missing.length ? `${missing.length} of ${(b.steps || []).length} steps have no screenshot` : `All ${nPhotos} steps have a screenshot`}</b><br><span class="muted">${nPhotos
           ? "Bad or missing ones? Fetch them again here, or tap <b>↻ Retake</b> on one step below."
-          : "Pulls a frame for each step from YouTube and lets the AI pick the clearest one. Works on any device."}${cap ? " <b>🖥 Sharper</b> records this tab instead: bigger photos, takes a few minutes. <b>🎯 Pick photos myself</b>: it jumps to each step and you press S (or click) at the right moment, then it jumps to the next. Space pauses so you can step back with the arrows." : ""}</span>${failNote}
+          : "Pulls a frame for each step from YouTube and lets the AI pick the clearest one. Works on any device."}${cap ? " <b>🖥 Sharper</b> records this tab instead: bigger photos, takes a few minutes. <b>🎯 Pick photos myself</b>: the video plays with the step's name on top; press S (or click) for as many photos as you like, then D for the next step." : ""}</span>${failNote}
           ${SHARE ? "" : `<div class="pick-model"><span>AI that picks the photos</span><div id="photoMode" data-modes="photo"></div></div>`}</div>
         <div class="row">
           ${missing.length && nPhotos ? `<button class="primary" id="cloudMissing">↻ Fetch the ${missing.length} missing</button>` : ""}
@@ -2232,14 +2232,14 @@ async function waitPlaying(timeout = 6000) {
 
 // ---- 🎯 Pick photos yourself (computer) ----
 // The video plays full screen with no YouTube controls or icons; the step it's on shows at the top.
-// Guided (default): it jumps to each step's start; Space or a click = a photo, then it jumps to the
-// next step (Shift = one more photo of this step, stay). Free play (G): the video just plays and a
-// photo goes to the step it's on. Either way, as many photos per step as you like.
-// Space pause/play: paused, ←/→ step 1 s (Shift ¼ s) so you can back up when a jump lands too late,
-// and photos still work (they stay on the step and don't move on). Playing, ←/→ = 5 s.
-// ↑/↓ step before/next · −/+ speed · M sound · Z undo last · Esc done.
+// Guided (default, Jeremy's design 2026-12-05): you're on one step until you move on. S or a click =
+// a photo for it (as many as you like; the video keeps playing). The FIRST photo of a step also marks
+// where the step is (step.start, sync), and the later steps shift by the same amount. D / Next ▶ and
+// A / ◀ Prev (top left) change step; with Auto-jump on, the video jumps to the next step's (guessed)
+// spot, off = it keeps playing from where it is. Free play (G): photos go to the step the video is on.
+// Space pause/play · ←/→ 5 s (paused 1 s, Shift ¼ s) · −/+ speed · M sound · Z undo last · Esc done.
 let manual = null;
-// redo = one step's index: open on just that step; the first photo replaces its main one, then it closes.
+// redo = one step's index: open on that step; its first photo replaces the step's main one.
 async function manualCapture(vid, { redo = null } = {}) {
   if (capturing) return toast("Already taking screenshots. One at a time: it uses this tab's player.", 6000);
   const entry = state.breakdowns?.[vid];
@@ -2261,29 +2261,32 @@ async function manualCapture(vid, { redo = null } = {}) {
   const bar = document.createElement("div");
   bar.className = "man-bar";
   bar.innerHTML = `
+    <div class="man-nav">
+      <button data-m="prev" title="Step before (A)">◀ Prev <kbd>A</kbd></button>
+      <button data-m="next" class="primary" title="Next step (D)">Next <kbd>D</kbd> ▶</button>
+    </div>
     <div class="man-step" aria-live="polite"><b>Loading the video…</b></div>
     <div class="man-msg" aria-live="assertive"></div>
     <img class="man-last hidden" alt="Last photo">
     <div class="man-btns">
-      <button data-m="prev" title="Step before (↑)">⏮ Step</button>
       <button data-m="back" title="Back (←: 1 s when paused, 5 s when playing)">◀ 5s</button>
       <button data-m="play" title="Pause / play (Space)">⏸ Pause</button>
       <button data-m="fwd" title="Forward (→: 1 s when paused, 5 s when playing)">5s ▶</button>
-      <button data-m="next" title="Next step (↓)">Step ⏭</button>
       <button data-m="mode" title="Guided (jumps step to step) or free play (G)">🧭 Guided</button>
-      <button data-m="setstart" title="This moment is where this step starts: jumps land here from now on, and later steps move by the same amount (T)">📍 Start here</button>
+      <button data-m="auto" title="On: Next jumps to the next step's guessed spot. Off: the video keeps playing from where it is (J)">Auto-jump: on</button>
       <button data-m="ptback" title="Back to the previous jump point, same step ([)">⤺ Jump pt</button>
       <button data-m="ptfwd" title="On to the next jump point, same step (])">Jump pt ⤻</button>
       <button data-m="lead" title="How many seconds before each step's time to land (it also learns this from your rewinds)">⏪ 3s early</button>
       <button data-m="speed" title="Speed: 1× → ½× → ¼× (− / +)">1×</button>
       <button data-m="mute" title="Sound on/off (M)">🔇</button>
       <button data-m="undo" title="Undo the last photo (Z)" disabled>↶ Undo</button>
-      <button data-m="stay" title="Photo, and stay on this step for another (Shift+click)">📸 + stay</button>
-      <button data-m="snap" class="primary" title="Photo for this step (S, or click the video)">📸 Snap (S)</button>
+      <button data-m="snap" class="snapbtn" title="Photo for this step (S, or click the video)">📸 Snap (S)</button>
       <button data-m="done" title="Finish (Esc)">✓ Done</button>
     </div>
     <div class="man-keys"></div>`;
   document.body.append(shield, bar);
+  const fit = () => wrap.style.setProperty("--barh", bar.offsetHeight + "px");
+  const ro = new ResizeObserver(fit); ro.observe(bar); fit();
 
   const taken = []; // [{i, key, id, mark}] this session, for Z
   const perStep = {};
@@ -2299,11 +2302,11 @@ async function manualCapture(vid, { redo = null } = {}) {
   // 📍 Start here: you set where a step really starts. Saved on the step (step.start, step.sync), its time
   // moves with it, and the steps after it (up to the next one you set) move by the same amount, since
   // the AI's times usually drift by about the same amount for a stretch of the video.
-  const setStart = () => {
-    const i = cur, x = steps[i], t = +now().toFixed(1);
+  const setStart = (i, t) => {
+    const x = steps[i];
+    t = +(+t).toFixed(1);
     const was = x.start != null && +x.start <= +x.t ? +x.start : +x.t || 0;
     const d = +(t - was).toFixed(1);
-    undoMark(`start of step ${i + 1} set`, v.id, [], { whole: true });
     const pos = order.findIndex((o) => o.i === i);
     let moved = 0;
     for (const o of order.slice(pos + 1)) {
@@ -2319,9 +2322,9 @@ async function manualCapture(vid, { redo = null } = {}) {
     order.sort((a, b) => a.t - b.t || a.i - b.i);
     gi = Math.max(0, order.findIndex((o) => o.i === i));
     save();
-    msg(`📍 Step ${i + 1} starts at ${fmtTime(t)}${moved ? ` · ${moved} later step${moved === 1 ? "" : "s"} moved ${d > 0 ? "+" : ""}${d}s` : ""}`);
-    paint();
+    return moved && Math.abs(d) >= 1 ? ` · ${moved} later step${moved === 1 ? "" : "s"} moved ${d > 0 ? "+" : ""}${d}s` : "";
   };
+  let autoJump = localStorage.getItem("manAutoJump") !== "0";
   const setLead = (n, why) => { lead = Math.max(0, Math.min(30, Math.round(n))); localStorage.setItem(leadKey, lead); btn("lead").textContent = `⏪ ${lead}s early`; if (why) msg(why); };
   let cur = 0, muted = true, busySnap = false, sp = 0;
   let guided = true, gi = 0, jumpedAt = 0, jumpT = 0; // guided: order[gi] is the step on screen; when/where we last jumped
@@ -2345,19 +2348,20 @@ async function manualCapture(vid, { redo = null } = {}) {
     btn("play").textContent = p ? "▶ Play" : "⏸ Pause";
     btn("back").textContent = p ? "◀ 1s" : "◀ 5s";
     btn("fwd").textContent = p ? "1s ▶" : "5s ▶";
-    btn("stay").classList.toggle("hidden", !guided || p); // paused or free play: 📸 Snap already stays
   };
   const jump = (t) => { jumpT = Math.max(0, t); jumpedAt = Date.now(); player.seekTo(jumpT, true); setTimeout(paint, 150); };
   const keysHint = () => (bar.querySelector(".man-keys").textContent = guided
-    ? "S or click = 📸 and on to the next step · Shift+S / Shift+click = 📸 and stay · Space = pause: then ←/→ move 1 s (Shift ¼ s) and 📸 stays on this step · T = 📍 step starts here · ↑/↓ step · −/+ speed · G free play · Z undo · Esc done"
-    : "S or click = 📸 for the step it's on · Space = pause: then ←/→ move 1 s (Shift ¼ s) · ↑/↓ step · −/+ speed · G guided · Z undo · Esc done");
+    ? "S or click = 📸 for this step (take as many as you like; the first one marks where the step is) · D next step · A previous · Space pause · ←/→ 5 s (paused 1 s) · J auto-jump on/off · −/+ speed · G free play · Z undo · Esc done"
+    : "S or click = 📸 for the step it's on · Space pause · ←/→ 5 s (paused 1 s) · A/D step · −/+ speed · G guided · Z undo · Esc done");
   const paused = () => player.getPlayerState?.() !== YT.PlayerState.PLAYING && player.getPlayerState?.() !== YT.PlayerState.BUFFERING;
-  const goStep = (p) => {
+  const goStep = (p, { go = autoJump } = {}) => {
     gi = Math.max(0, Math.min(order.length - 1, p));
     snapStep = { vid: v.id, i: order[gi].i };
-    jump(landAt(order[gi].i));
-    hist.push(landAt(order[gi].i));
-    if (player.getPlayerState() !== YT.PlayerState.PLAYING) player.playVideo();
+    if (go) {
+      jump(landAt(order[gi].i));
+      hist.push(landAt(order[gi].i));
+      if (player.getPlayerState() !== YT.PlayerState.PLAYING) player.playVideo();
+    } else paint();
   };
   const toStep = (d) => goStep(order.findIndex((x) => x.i === cur) + d);
   // Every spot it jumped to (and every step's landing spot): ⤺/⤻ move the video between them without
@@ -2372,7 +2376,7 @@ async function manualCapture(vid, { redo = null } = {}) {
     jump(p);
     msg(`${d < 0 ? "⤺" : "⤻"} ${fmtTime(p)}${guided ? ` · photos still go to step ${cur + 1}` : ""}`);
   };
-  const snap = async (stay = false) => {
+  const snap = async () => {
     if (busySnap || !playerReady) return;
     busySnap = true;
     try {
@@ -2384,7 +2388,8 @@ async function manualCapture(vid, { redo = null } = {}) {
       const t = now(), i = guided ? order[gi].i : snapTarget(v.id, steps, t);
       const c = grabPlayerFrame();
       if (isBlank(c)) return msg("That frame is black – let the video play a moment and try again");
-      undoMark(`photo snapped to step ${i + 1}`, v.id, [i]);
+      const first = guided && !perStep[i]; // first photo of this step here: it also marks where the step is
+      undoMark(first ? `step ${i + 1} photo + its place` : `photo snapped to step ${i + 1}`, v.id, [i], { whole: first });
       const mark = undoStack[undoStack.length - 1];
       const img = c.toDataURL("image/jpeg", 0.9);
       let r, old = null;
@@ -2397,28 +2402,16 @@ async function manualCapture(vid, { redo = null } = {}) {
         save();
         r = { n: orderedPhotos(v.id, steps[i], i).length, key: mk, id: null };
       } else r = await addSnap(v.id, i, img, t);
-      taken.push({ i, ...r, mark, old });
-      if (guided && !perStep[i]) { // first photo of this step: learn how far before the step's time it really was
-        const off = (+steps[i].t || 0) - t;
-        if (off > -10 && off < 40 && steps[i].start == null) {
-          offs.push(off);
-          const m = [...offs].sort((a, b) => a - b)[offs.length >> 1];
-          const want = Math.max(0, Math.round(m + 1));
-          if (offs.length >= 2 && Math.abs(want - lead) >= 2) setLead(want, `⏪ Steps in this video run late: jumping ${want}s early from now on`);
-        }
-      }
+      const timing = first ? steps.map((x) => [x.t, x.start, x.sync]) : null; // Z puts the step times back too
+      const shifted = first ? setStart(i, t) : "";
+      taken.push({ i, ...r, mark, old, timing });
       perStep[i] = (perStep[i] || 0) + 1;
       // feedback stays in the bar: anything drawn over the video would end up in the next photo
       const im = bar.querySelector(".man-last");
       im.src = img; im.classList.remove("hidden");
       im.classList.remove("go"); void im.offsetWidth; im.classList.add("go");
-      msg(`📸 Saved to step ${i + 1}${r.n > 1 ? ` (${r.n} photos now)` : ""}`);
+      msg(`📸 ${old ? "Redone" : "Saved to"} step ${i + 1}${r.n > 1 ? ` (${r.n} photos now)` : ""}${first ? ` · step marked at ${fmtTime(t)}${shifted}` : ""}${first && gi === order.length - 1 ? " · last step: ✓ Done when you're finished" : first ? " · D for the next step" : ""}`);
       btn("undo").disabled = false;
-      if (redo != null && !stay && !still) { msg(`📸 Step ${i + 1} redone`); setTimeout(() => finish(), 700); }
-      else if (guided && !stay && !still) { // paused = you're fixing this step: stay on it
-        if (gi < order.length - 1) goStep(gi + 1);
-        else { player.pauseVideo(); msg("📸 Saved. That was the last step: press Esc (✓ Done) to finish, or ↑ to go back"); }
-      }
       paint();
     } catch (e) {
       msg(`Couldn't take that one: ${e.message}`);
@@ -2439,6 +2432,12 @@ async function manualCapture(vid, { redo = null } = {}) {
       await photoDel(x.key, { cloud: true });
     }
     perStep[x.i]--;
+    if (x.timing) { // it was the photo that marked the step: put every step's time back
+      x.timing.forEach(([t0, st, sy], k) => { const y = steps[k]; if (!y) return; y.t = t0; if (st == null) delete y.start; else y.start = st; if (sy) y.sync = sy; else delete y.sync; });
+      order.forEach((o) => (o.t = +steps[o.i].t || 0));
+      order.sort((a, b) => a.t - b.t || a.i - b.i);
+      if (guided) gi = Math.max(0, order.findIndex((o) => o.i === x.i));
+    }
     if (undoStack[undoStack.length - 1] === x.mark) { undoStack.pop(); updateUndoBtn(); }
     save();
     const im = bar.querySelector(".man-last"), prev = taken[taken.length - 1];
@@ -2450,32 +2449,34 @@ async function manualCapture(vid, { redo = null } = {}) {
   let finish;
   const done = new Promise((r) => (finish = r));
   const act = {
-    snap: () => snap(false), stay: () => snap(true), done: () => finish(), undo: unsnap,
+    snap: () => snap(), done: () => finish(), undo: unsnap,
+    auto: () => { autoJump = !autoJump; localStorage.setItem("manAutoJump", autoJump ? "1" : "0"); btn("auto").textContent = `Auto-jump: ${autoJump ? "on" : "off"}`; msg(autoJump ? "Next jumps to the next step's guessed spot" : "Next keeps the video playing from here"); },
     play: () => (player.getPlayerState() === YT.PlayerState.PLAYING ? player.pauseVideo() : player.playVideo(), setTimeout(paint, 150)),
     back: (k) => jump(now() - (k ?? (paused() ? 1 : 5))), fwd: (k) => jump(now() + (k ?? (paused() ? 1 : 5))),
     prev: () => toStep(-1), next: () => toStep(1),
     speed: () => setSpeed((sp + 1) % SPEEDS.length),
-    ptback: () => toPoint(-1), ptfwd: () => toPoint(1), setstart: () => setStart(),
+    ptback: () => toPoint(-1), ptfwd: () => toPoint(1),
     lead: () => { setLead(LEADS.find((x) => x > lead) ?? 0, null); msg(`Jumps land ${lead}s before each step's time`); if (guided) goStep(gi); },
     mode: () => {
       guided = !guided;
       if (guided) gi = Math.max(0, order.findIndex((x) => x.i === cur)); else snapStep = { vid: v.id, i: cur };
       btn("mode").textContent = guided ? "🧭 Guided" : "▶ Free play";
-      msg(guided ? "Guided: each photo jumps to the next step" : "Free play: photos go to the step the video is on");
+      msg(guided ? "Guided: photos go to the step shown until you press Next" : "Free play: photos go to the step the video is on");
       keysHint(); paint();
     },
     mute: () => { muted = !muted; muted ? player.mute() : player.unMute(); btn("mute").textContent = muted ? "🔇" : "🔊"; },
   };
   bar.querySelectorAll("[data-m]").forEach((n) => (n.onclick = (e) => { e.currentTarget.blur(); act[n.dataset.m](); }));
-  shield.addEventListener("click", (e) => snap(e.shiftKey));
+  shield.addEventListener("click", () => snap());
   keysHint();
+  btn("auto").textContent = `Auto-jump: ${autoJump ? "on" : "off"}`;
   btn("lead").textContent = `⏪ ${lead}s early`;
   const keys = (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey) { if (e.key.toLowerCase() === "z") { e.preventDefault(); e.stopImmediatePropagation(); unsnap(); } return; }
     const k = e.key.toLowerCase();
     const step = () => (paused() ? (e.shiftKey ? 0.25 : 1) : e.shiftKey ? 1 : 5);
-    const f = { " ": act.play, enter: () => snap(e.shiftKey), s: () => snap(e.shiftKey), g: act.mode, p: act.play, k: act.play, arrowleft: () => act.back(step()), arrowright: () => act.fwd(step()),
-      arrowup: act.prev, arrowdown: act.next, "[": () => toPoint(-1), "]": () => toPoint(1), t: setStart, m: act.mute, "-": () => setSpeed(sp + 1), _: () => setSpeed(sp + 1), "=": () => setSpeed(sp - 1), "+": () => setSpeed(sp - 1), z: unsnap, u: unsnap, escape: act.done }[k];
+    const f = { " ": act.play, enter: snap, s: snap, d: act.next, a: act.prev, j: act.auto, g: act.mode, p: act.play, k: act.play, arrowleft: () => act.back(step()), arrowright: () => act.fwd(step()),
+      arrowup: act.prev, arrowdown: act.next, "[": () => toPoint(-1), "]": () => toPoint(1), m: act.mute, "-": () => setSpeed(sp + 1), _: () => setSpeed(sp + 1), "=": () => setSpeed(sp - 1), "+": () => setSpeed(sp - 1), z: unsnap, u: unsnap, escape: act.done }[k];
     if (!f) return;
     e.preventDefault(); e.stopImmediatePropagation();
     if (!e.repeat || k.startsWith("arrow")) f();
@@ -2487,7 +2488,7 @@ async function manualCapture(vid, { redo = null } = {}) {
     await makePlayer(v.id, { force: true, clean: true });
     smooth = false;
     const a = redo != null && steps[redo] ? redo : snapStep?.vid === v.id && steps[snapStep.i] ? snapStep.i : order[0].i; // start where you last pressed ▶, else the first step
-    goStep(order.findIndex((x) => x.i === a));
+    goStep(order.findIndex((x) => x.i === a), { go: true }); // the first step always jumps
     player.playVideo();
     tick = setInterval(paint, 250);
     await done;
@@ -2497,6 +2498,7 @@ async function manualCapture(vid, { redo = null } = {}) {
     manual = null;
     capturing = false;
     clearTimeout(msgT);
+    ro.disconnect(); wrap.style.removeProperty("--barh");
     shield.remove(); bar.remove();
     wrap.classList.remove("capturing", "manual");
     if (capStream?.active) capStream.getTracks().forEach((t) => t.stop());
