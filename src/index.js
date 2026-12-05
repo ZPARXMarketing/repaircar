@@ -10,7 +10,7 @@
 //   POST /api/jobsteps   -> one shared "Job steps" list matched across several videos' steps (Workbench sync)
 //   GET  /api/spend      -> OpenRouter credits spent today / this week / this month (UTC, from the key's usage)
 //   GET  /api/config     -> whether a password is required / sync is on
-//   GET  /api/models     -> OpenRouter's live model list + the server default for each AI job (Settings picker)
+//   GET  /api/models     -> which model each AI mode (cheap / balanced / best) uses per kind of job (Settings)
 //   GET|PUT /api/sync, GET|PUT|DELETE /api/photo, POST /api/share  -> cloud sync (KV)
 //   GET  /api/shared/<token>  -> public read-only project for share links
 
@@ -63,10 +63,8 @@ export default {
       if (request.method !== "POST") return json({ error: "POST only" }, 405);
 
       const body = await request.json();
-      // Settings > AI models: a call may name the model for its job; it replaces that job's default for this call only.
-      const job = JOB_OF[url.pathname];
-      const pick = typeof body.model === "string" && MODEL_ID.test(body.model) ? body.model : null;
-      if (job && pick) env = { ...env, [job]: pick };
+      // Settings > AI models: a call may ask for a mode (cheap / balanced / best); it picks that job's model for this call only.
+      if (KIND_OF[url.pathname] && TIERS.includes(body.mode) && body.mode !== "cheap") env = await withMode(env, KIND_OF[url.pathname], body.mode);
       switch (url.pathname) {
         case "/api/diagnose":
           return json(await diagnose(env, body));
@@ -209,38 +207,77 @@ function json(data, status = 200, headers = {}) {
   });
 }
 
-/* ----------------------------- model choice (Settings) ----------------------------- */
-// Which env model each AI route uses. A call's own `model` (from Settings or a one-off pick) replaces it.
-const JOB_OF = {
-  "/api/diagnose": "MODEL", "/api/ask": "MODEL", "/api/videos": "MODEL", "/api/prices": "MODEL", "/api/jobsteps": "MODEL",
-  "/api/breakdown": "VIDEO_MODEL", "/api/stepinfo": "VIDEO_MODEL", "/api/pickframe": "PHOTO_MODEL",
+/* ----------------------------- AI modes (Settings) ----------------------------- */
+// Three modes per job. Cheap = the tested defaults in wrangler.toml, which do every job (MODEL with
+// FALLBACK_MODEL, VIDEO_MODEL watches video, PHOTO_MODEL reads images). Balanced and Best pick the newest
+// model of a family from OpenRouter's live list, so new versions arrive on their own; if none is found,
+// or the list can't be read, the job stays on the Cheap model (Best still thinks harder).
+// Each kind of job stays with the family that's good at it (Jeremy, 2026-12-05):
+//   reasoning (diagnosis, search, parts, step matching) -> DeepSeek: Flash, then the full model, then it thinking hard
+//   watching video -> Gemini (the model that can watch YouTube): Flash, then Pro, then Pro thinking harder
+//   picking photos -> Gemini, which reads images well and answers boxes in this exact [ymin,xmin,ymax,xmax] 0-1000 form
+const TIERS = ["cheap", "balanced", "best"];
+const KIND_OF = {
+  "/api/diagnose": "text", "/api/ask": "text", "/api/videos": "text", "/api/prices": "text", "/api/jobsteps": "text",
+  "/api/breakdown": "video", "/api/stepinfo": "video", "/api/pickframe": "photo",
 };
-const MODEL_ID = /^[\w.-]{1,40}\/[\w.:~-]{1,80}$/;
+const DEEPSEEK_FULL = /^deepseek\/deepseek-v\d+(\.\d+)?(-pro)?$/;
+const GEMINI_PRO = /^google\/gemini-\d+(\.\d+)?-pro$/;
+// kind -> env var it sets; per mode: family to pick from (newest wins), what it must read, reasoning effort
+const MODES = {
+  text: { env: "MODEL", balanced: { re: DEEPSEEK_FULL }, best: { re: DEEPSEEK_FULL, effort: "high" } },
+  photo: { env: "PHOTO_MODEL", balanced: { re: GEMINI_PRO, need: "img" }, best: { re: GEMINI_PRO, need: "img", effort: "high" } },
+  video: { env: "VIDEO_MODEL", balanced: { re: GEMINI_PRO, need: "vid" }, best: { re: GEMINI_PRO, need: "vid", effort: "medium" } },
+};
+const cheapModel = (env, kind) => (kind === "photo" ? env.PHOTO_MODEL || env.VIDEO_MODEL : env[MODES[kind].env]);
+function modeModel(list, kind, mode) {
+  const r = MODES[kind][mode];
+  if (!r) return null;
+  return list.filter((m) => r.re.test(m.id) && (!r.need || m[r.need])).sort((a, b) => b.created - a.created)[0] || null;
+}
+async function withMode(env, kind, mode) {
+  const r = MODES[kind][mode];
+  const m = modeModel(await modelList(env).catch(() => []), kind, mode);
+  const out = { ...env };
+  if (m) out[MODES[kind].env] = m.id;
+  if (r.effort) out[kind === "video" ? "VIDEO_EFFORT" : "LLM_EFFORT"] = r.effort;
+  return out;
+}
 
-// OpenRouter's model list, trimmed to what the picker needs. Cached per worker for an hour.
+// OpenRouter's model list, trimmed. Cached per worker for an hour.
 let modelCache = null;
-async function models(env) {
+async function modelList(env) {
   if (!modelCache || Date.now() - modelCache.at > 3600000) {
     const res = await fetch("https://openrouter.ai/api/v1/models", { headers: { authorization: `Bearer ${env.OPENROUTER_API_KEY}` }, signal: AbortSignal.timeout(20000) });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !Array.isArray(data.data)) throw new Error(`OpenRouter models: ${data.error?.message || res.status}`);
     const per1M = (x) => (Number.isFinite(+x) && +x >= 0 ? Math.round(+x * 1e6 * 100) / 100 : null);
-    const list = data.data
-      .filter((m) => MODEL_ID.test(m.id || "") && (m.architecture?.output_modalities || ["text"]).includes("text"))
-      .map((m) => ({
-        id: m.id,
-        name: String(m.name || m.id).slice(0, 80),
-        inp: per1M(m.pricing?.prompt),
-        out: per1M(m.pricing?.completion),
-        img: (m.architecture?.input_modalities || []).includes("image"),
-        vid: (m.architecture?.input_modalities || []).includes("video"),
-      }));
+    const list = data.data.filter((m) => typeof m.id === "string").map((m) => ({
+      id: m.id,
+      name: String(m.name || m.id).slice(0, 80),
+      created: +m.created || 0,
+      inp: per1M(m.pricing?.prompt),
+      out: per1M(m.pricing?.completion),
+      img: (m.architecture?.input_modalities || []).includes("image"),
+      vid: (m.architecture?.input_modalities || []).includes("video"),
+    }));
     modelCache = { at: Date.now(), list };
   }
-  return {
-    defaults: { MODEL: env.MODEL, VIDEO_MODEL: env.VIDEO_MODEL, PHOTO_MODEL: env.PHOTO_MODEL || env.VIDEO_MODEL, FALLBACK_MODEL: env.FALLBACK_MODEL },
-    models: modelCache.list,
-  };
+  return modelCache.list;
+}
+
+// For Settings: which model each mode uses for each kind of job, with its price.
+async function models(env) {
+  const list = await modelList(env).catch(() => []);
+  const info = (id) => { const m = list.find((x) => x.id === id) || { id, name: id }; return { id: m.id, name: m.name, inp: m.inp ?? null, out: m.out ?? null }; };
+  const modes = {};
+  for (const kind of Object.keys(MODES)) {
+    const cheap = info(cheapModel(env, kind));
+    const bal = modeModel(list, kind, "balanced");
+    const best = modeModel(list, kind, "best");
+    modes[kind] = { cheap, balanced: bal ? info(bal.id) : cheap, best: best ? info(best.id) : cheap };
+  }
+  return { modes, listOk: list.length > 0 };
 }
 
 function carString(car = {}) {
@@ -262,7 +299,7 @@ async function llm(env, messages, opts = {}) {
 async function llmOnce(env, messages, { model, jsonMode = true, maxTokens = 4000, timeout = 60000 } = {}) {
   const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
     method: "POST",
-    signal: AbortSignal.timeout(timeout),
+    signal: AbortSignal.timeout(env.LLM_EFFORT ? timeout * 2 : timeout),
     headers: {
       authorization: `Bearer ${env.OPENROUTER_API_KEY}`,
       "content-type": "application/json",
@@ -271,7 +308,9 @@ async function llmOnce(env, messages, { model, jsonMode = true, maxTokens = 4000
     body: JSON.stringify({
       model: model || env.MODEL,
       messages,
-      max_tokens: maxTokens,
+      // Best mode: think harder (reasoning tokens count toward max_tokens, so leave room for them)
+      max_tokens: env.LLM_EFFORT ? maxTokens + 16000 : maxTokens,
+      ...(env.LLM_EFFORT ? { reasoning: { effort: env.LLM_EFFORT } } : {}),
       ...(jsonMode ? { response_format: { type: "json_object" } } : {}),
     }),
   });
@@ -304,7 +343,7 @@ async function videoLlm(env, prompt, videoUrl) {
           model: env.VIDEO_MODEL,
           ...(/^google\//.test(env.VIDEO_MODEL) ? { provider: { order: ["google-ai-studio"] } } : {}),
           max_output_tokens: 8000,
-          reasoning: { effort: "low" },
+          reasoning: { effort: env.VIDEO_EFFORT || "low" },
           input: [
             {
               role: "user",
@@ -916,7 +955,13 @@ Return ONLY JSON: {"best": frame number (1-${frames.length}) or 0, "box": [ymin,
     },
   ];
   frames.forEach((f, i) => content.push({ type: "text", text: `Frame ${i + 1}:` }, { type: "image_url", image_url: { url: f } }));
-  const r = await llmOnce(env, [{ role: "user", content }], { model: env.PHOTO_MODEL || env.VIDEO_MODEL, maxTokens: 1500 });
+  const model = env.PHOTO_MODEL || env.VIDEO_MODEL;
+  const r = await llmOnce(env, [{ role: "user", content }], { model, maxTokens: 1500 }).catch((e) => {
+    // the photo model failed: FALLBACK_MODEL (reads images too) still does the job
+    const base = env.FALLBACK_MODEL;
+    if (!base || base === model) throw e;
+    return llmOnce(env, [{ role: "user", content }], { model: base, maxTokens: 1500 });
+  });
   const best = Number.isInteger(r.best) && r.best >= 1 && r.best <= frames.length ? r.best : 0;
   const box = best && Array.isArray(r.box) && r.box.length === 4 && r.box.every((n) => Number.isFinite(+n)) ? r.box.map((n) => Math.round(+n)) : null;
   return { best, box, ui: best ? r.ui === true : false, why: clip(r.why, 120) };
