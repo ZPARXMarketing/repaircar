@@ -47,9 +47,17 @@ function renderAiSettings() {
     ${AI_JOBS.map((j) => `<div class="set-job"><b>${esc(j.label)}</b><span class="set-what">${esc(j.what)}</span>
       ${modePills(j, jobMode(j.key))}<span class="set-what">${esc(modeInfo(j.kind, jobMode(j.key)))}</span></div>`).join("")}
     ${nUp ? `<button class="quiet" id="modesReset">Put every job back on Cheap</button>` : ""}
+    <div class="set-job"><b>🔍 Thorough photos</b><span class="set-what">For 🖥 Sharper on a computer. Instead of a few frames per step, it takes one every second over the whole stretch where the step happens (about 35). A cheap AI shortlists the best 5 and the photo AI above picks the one. Slower (the video plays through each stretch) and a few cents more per video.</span>
+      <div class="row mode-pills" role="group" aria-label="Thorough photos"><button class="chip" data-thorough="0" aria-pressed="${!state.thorough}">Off</button><button class="chip" data-thorough="1" aria-pressed="${!!state.thorough}">On</button></div></div>
     <h3 class="set-h set-sep">Text &amp; display</h3>`;
   const r = document.getElementById("modesReset");
   if (r) r.onclick = () => { state.modes = {}; save(); renderAiSettings(); fillModePickers(); toast("Every AI job is back on Cheap"); };
+  box.querySelectorAll("[data-thorough]").forEach((b) => (b.onclick = () => {
+    if (b.dataset.thorough === "1") state.thorough = true; else delete state.thorough;
+    save(); renderAiSettings();
+    if (typeof renderBreakdown === "function") renderBreakdown();
+    toast(state.thorough ? "🔍 Thorough photos on: 🖥 Sharper now checks a frame every second" : "🔍 Thorough photos off");
+  }));
 }
 
 // Tap a mode: in Settings it sets that job's mode; in the 📸 banner (data-once) it's for this page only.
