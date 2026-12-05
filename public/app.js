@@ -1037,7 +1037,7 @@ function renderBreakdown() {
         <div class="row">
           ${missing.length && nPhotos ? `<button class="primary" id="cloudMissing">↻ Fetch the ${missing.length} missing</button>` : ""}
           <button class="${missing.length && nPhotos ? "" : "primary"}" id="cloudAll">${capFail[v.id] && !nPhotos ? "↻ Retry screenshots" : nPhotos ? "↻ Re-fetch all screenshots" : "📸 Fetch screenshots"}</button>
-          ${cap ? `<button class="quiet" id="captureAll" title="Records this tab: pick it in the share popup">🖥 Sharper (this computer)</button><button class="quiet" id="captureManual" title="The video plays full screen; you press Space or click to take each photo">🎯 Pick photos myself</button>` : ""}
+          ${cap ? `<button class="quiet" id="captureAll" title="Records this tab: pick it in the share popup">🖥 Sharper${state.thorough ? " 🔍 thorough" : ""} (this computer)</button><button class="quiet" id="captureManual" title="The video plays full screen; you press Space or click to take each photo">🎯 Pick photos myself</button>` : ""}
           ${nPhotos && !SHARE ? `<button class="quiet" id="delAllPhotos" title="Delete every photo of this video's steps">🗑 Delete all photos</button>` : ""}
         </div>
       </div>
@@ -1938,7 +1938,9 @@ async function settle(deadline, label) {
 }
 
 // Grab one frame at each of t+offsets. Returns [{at, c (canvas), sharp, motion}], possibly empty.
-async function burst(t, offsets, label) {
+// keep = "jpeg": store each frame as JPEGs right away (full, 768 px, 384 px) instead of the canvas, so a
+// long 🔍 Thorough window (~35 frames) doesn't hold hundreds of MB of canvases.
+async function burst(t, offsets, label, { keep = "canvas" } = {}) {
   const dur = player.getDuration?.() || 0;
   const targets = [...new Set(offsets.map((o) => Math.max(0.3, t + o)))].filter((x) => !dur || x < dur - 2).sort((a, b) => a - b);
   const shots = [];
@@ -1967,10 +1969,45 @@ async function burst(t, offsets, label) {
       if (!steady()) { smooth = false; break; }
       if (isBlank(c)) continue;
       const g = gray(c);
-      shots.push({ at, c, sharp: sharpness(g), motion: motion(before, g) });
+      const shot = { at, sharp: sharpness(g), motion: motion(before, g) };
+      if (keep === "jpeg") Object.assign(shot, { full: c.toDataURL("image/jpeg", 0.9), small: shrink(c, 768, 0.7), tiny: shrink(c, 384, 0.6) });
+      else shot.c = c;
+      shots.push(shot);
     }
   }
   return shots;
+}
+
+const shrink = (c, w, q) => {
+  const sm = document.createElement("canvas");
+  sm.width = Math.min(w, c.width);
+  sm.height = Math.round((sm.width * c.height) / c.width);
+  sm.getContext("2d").drawImage(c, 0, 0, sm.width, sm.height);
+  return sm.toDataURL("image/jpeg", q);
+};
+
+// 🔍 Thorough photos (Settings): a frame every second over the whole stretch where the step happens,
+// from its start (📍 or the AI's) to well past its time, about 35 frames, capped at 40.
+function thoroughOffsets(step) {
+  const t = +step.t || 0, st = step.start != null && +step.start <= t ? +step.start : null;
+  const lo = st != null ? st - 2 : t - 15, hi = Math.max(t + 10, lo + 35);
+  const out = [];
+  for (let x = Math.max(0, lo); x <= hi && out.length < 40; x += 1) out.push(+(x - t).toFixed(2));
+  return out;
+}
+// A cheap vision model looks at every small frame and shortlists the 5 best; the stronger one (your
+// photo mode) then picks from those 5 as usual. Falls back to the sharpness score if the shortlist fails.
+async function shortlist(step, shots, t) {
+  let picks = [];
+  try {
+    const r = await api("/api/shortlist", { car: state.car, problem: state.problem, step: { title: step.title, detail: step.detail, look_at: step.look_at }, frames: shots.map((x) => x.tiny) }, { timeout: 150000 });
+    picks = [...new Set((r.picks || []).filter((n) => Number.isInteger(n) && n >= 1 && n <= shots.length))].slice(0, 5).map((n) => shots[n - 1]);
+  } catch {}
+  if (!picks.length) {
+    const top = Math.max(...shots.map((x) => x.sharp)) || 1;
+    picks = [...shots].sort((a, b) => (b.sharp / top - 0.6 * Math.min(1, b.motion / 20)) - (a.sharp / top - 0.6 * Math.min(1, a.motion / 20))).slice(0, 5);
+  }
+  return picks.sort((a, b) => a.at - b.at).map((x) => ({ at: x.at, score: x.sharp / (Math.max(...shots.map((y) => y.sharp)) || 1), full: x.full, small: x.small }));
 }
 
 // Up to four candidates in time order: the best frame before the moment, the two best at it, the best after.
@@ -2111,20 +2148,27 @@ async function captureVideo(vid, { btn = null, only = null } = {}) {
     await makePlayer(v.id, { force: true, clean: true });
     player.mute();
     const order = [...todo].sort((a, b) => (+steps[a].t || 0) - (+steps[b].t || 0)); // time order: the video plays straight through
+    const thorough = !!state.thorough;
     smooth = false;
-    player.seekTo(Math.max(0, (+steps[order[0]]?.t || 0) + LOOK[0] - 1.5), true);
+    player.seekTo(Math.max(0, (+steps[order[0]]?.t || 0) + (thorough ? thoroughOffsets(steps[order[0]])[0] : LOOK[0]) - 1.5), true);
     player.playVideo();
     await waitPlaying(10000);
 
     // Look at every step; its AI check runs in the background while we move on to the next.
     const jobs = [];
     for (const [n, i] of order.entries()) {
-      say(`📸 Taking step photos… ${n + 1}/${todo.length}`);
+      say(`📸 Taking step photos${thorough ? " (🔍 thorough: every second)" : ""}… ${n + 1}/${todo.length}`);
       task.set(`Grabbing frames · step ${n + 1} of ${todo.length}`);
-      const shots = await burst(steps[i].t, LOOK, label);
-      if (!shots.length) continue;
-      const top = bestShots(shots, steps[i].t);
-      jobs[i] = { top, pick: pickFrame(steps[i], top) };
+      if (thorough) {
+        const shots = await burst(steps[i].t, thoroughOffsets(steps[i]), label, { keep: "jpeg" });
+        if (!shots.length) continue;
+        jobs[i] = { ready: shortlist(steps[i], shots, steps[i].t).then(async (top) => ({ top, r: await pickFrame(steps[i], top) })) };
+      } else {
+        const shots = await burst(steps[i].t, LOOK, label);
+        if (!shots.length) continue;
+        const top = bestShots(shots, steps[i].t);
+        jobs[i] = { ready: pickFrame(steps[i], top).then((r) => ({ top, r })) };
+      }
     }
 
     // Keep the frame the AI chose for each step.
@@ -2138,8 +2182,8 @@ async function captureVideo(vid, { btn = null, only = null } = {}) {
       if (jobs[i]) {
         say(`🔎 Checking each photo shows the right part… ${n + 1}/${todo.length}`);
         task.set(`AI checking photos · ${n + 1} of ${todo.length}`);
-        const { top } = jobs[i];
-        const r = await jobs[i].pick;
+        const { top, r } = await jobs[i].ready;
+        jobs[i].top = top;
         if (!r) { img = [...top].sort((a, b) => b.score - a.score)[0].full; unchecked++; } // check unavailable: sharpest frame, original box
         else if (r.best) { img = top[r.best - 1].full; s.box = r.box; if (r.ui) withUi++; }
         else { img = [...top].sort((a, b) => b.score - a.score)[0].full; s.unsure = true; delete s.box; unclear++; } // AI unsure: keep the sharpest anyway

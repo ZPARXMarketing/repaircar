@@ -74,6 +74,8 @@ export default {
           return json(await breakdown(env, body));
         case "/api/pickframe":
           return json(await pickFrame(env, body));
+        case "/api/shortlist":
+          return json(await shortlistFrames(env, body));
         case "/api/ask":
           return json(await ask(env, body));
         case "/api/prices":
@@ -974,6 +976,31 @@ Return ONLY JSON: {"best": frame number (1-${frames.length}) or 0, "box": [ymin,
   const best = Number.isInteger(r.best) && r.best >= 1 && r.best <= frames.length ? r.best : 0;
   const box = best && Array.isArray(r.box) && r.box.length === 4 && r.box.every((n) => Number.isFinite(+n)) ? r.box.map((n) => Math.round(+n)) : null;
   return { best, box, ui: best ? r.ui === true : false, why: clip(r.why, 120) };
+}
+
+// 🔍 Thorough photos: the browser sends ~35 small frames (one a second) from the stretch where a step
+// happens; the cheap photo model (PHOTO_MODEL, never the pricier modes: this is the bulk pass) names the
+// best 5, which then go to pickFrame as usual. About a third of a cent a step.
+async function shortlistFrames(env, { car, problem, step = {}, frames }) {
+  if (!Array.isArray(frames) || !frames.length || frames.length > 48) throw new Error("Send 1-48 frames");
+  if (frames.some((f) => typeof f !== "string" || !f.startsWith("data:image/jpeg;base64,") || f.length > 120000)) throw new Error("Bad frame");
+  const clip = (x, n) => String(x || "").slice(0, n);
+  const content = [{
+    type: "text",
+    text: `You are a master mechanic choosing photos for one step of a repair guide.
+Vehicle: ${carString(car)}
+Repair: ${clip(problem?.name || problem, 200)}
+Step: ${clip(step.title, 200)} – ${clip(step.detail, 600)}
+The photo should show: ${clip(step.look_at, 600)}
+
+Below are ${frames.length} frames from the repair video, one second apart. Name up to 5 frames where that exact part is clearest: in frame, in focus, not hidden by hands or tools, no title card, talking head, transition blur or video-player overlay. Prefer frames from different moments over near-duplicates. If none shows it, return an empty list.
+Return ONLY JSON: {"picks": [frame numbers, best first], "why": "a few words"}`,
+  }];
+  frames.forEach((f, i) => content.push({ type: "text", text: `Frame ${i + 1}:` }, { type: "image_url", image_url: { url: f } }));
+  const model = env.PHOTO_MODEL || env.VIDEO_MODEL;
+  const r = await llmOnce(env, [{ role: "user", content }], { model, maxTokens: 800, timeout: 90000 });
+  const picks = (Array.isArray(r.picks) ? r.picks : []).map(Number).filter((n) => Number.isInteger(n) && n >= 1 && n <= frames.length).slice(0, 5);
+  return { picks, why: clip(r.why, 120) };
 }
 
 function parseLength(str = "") {
