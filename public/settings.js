@@ -12,7 +12,7 @@ const AI_JOBS = [
   { key: "chat", label: "Diagnosis & questions", what: "Finds likely problems and answers your questions.", kind: "text" },
   { key: "search", label: "Finding videos", what: "Searches YouTube and ranks the repair videos.", kind: "text" },
   { key: "video", label: "Reading a video's steps", what: "Watches the video and writes each step and its time.", kind: "video" },
-  { key: "photo", label: "Picking step photos", what: "Looks at frames from the video and picks the one that shows the part.", kind: "photo" },
+  { key: "photo", label: "Picking step photos", what: "Looks at frames from the video and picks the one that shows the part. YouTube only shares small preview frames, so a smarter mode picks better but can't make them sharper (🖥 Sharper on a computer takes full-size ones).", kind: "photo" },
   { key: "parts", label: "Parts & prices", what: "Lists parts and rough price ranges.", kind: "text" },
   { key: "steps", label: "Matching steps across videos", what: "Lines up the same step in different videos (Workbench).", kind: "text" },
 ];
@@ -30,7 +30,7 @@ const modeLabel = (mode) => MODE_NAMES.find((x) => x[0] === mode)[1];
 function modeInfo(kind, mode) {
   const m = MODELS?.modes?.[kind]?.[mode];
   if (!m) return "";
-  const thinks = mode === "best" ? ", thinking harder" : "";
+  const thinks = m.effort && m.effort !== "low" ? ", thinking harder" : "";
   return `${shortName(m.name)}${thinks}${m.inp == null ? "" : ` · $${m.inp} in / $${m.out} out per million tokens`}`;
 }
 // Three pills. data-mode-job says which job; data-once marks the 📸 banner's one-off picker.

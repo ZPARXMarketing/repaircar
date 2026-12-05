@@ -221,18 +221,21 @@ const KIND_OF = {
   "/api/diagnose": "text", "/api/ask": "text", "/api/videos": "text", "/api/prices": "text", "/api/jobsteps": "text",
   "/api/breakdown": "video", "/api/stepinfo": "video", "/api/pickframe": "photo",
 };
-const DEEPSEEK_FULL = /^deepseek\/deepseek-v\d+(\.\d+)?(-pro)?$/;
-const GEMINI_PRO = /^google\/gemini-\d+(\.\d+)?-pro$/;
+// the full (Pro) DeepSeek, newest dated release first, e.g. deepseek-v4-pro-0813 (text only: never used for photos)
+const DEEPSEEK_FULL = /^deepseek\/deepseek-v\d+(\.\d+)?-pro(-\d{4})?$/;
+const GEMINI_PRO = /^google\/gemini-\d+(\.\d+)?-pro(-preview)?$/;
 // kind -> env var it sets; per mode: family to pick from (newest wins), what it must read, reasoning effort
 const MODES = {
   text: { env: "MODEL", balanced: { re: DEEPSEEK_FULL }, best: { re: DEEPSEEK_FULL, effort: "high" } },
-  photo: { env: "PHOTO_MODEL", balanced: { re: GEMINI_PRO, need: "img" }, best: { re: GEMINI_PRO, need: "img", effort: "high" } },
+  // Photos: the frames themselves (YouTube's small preview frames) limit quality more than the model does,
+  // so the top modes stay modest: Flash thinking more, then Pro thinking a little (high effort cost ~1¢ a step).
+  photo: { env: "PHOTO_MODEL", balanced: { effort: "medium" }, best: { re: GEMINI_PRO, need: "img", effort: "low" } },
   video: { env: "VIDEO_MODEL", balanced: { re: GEMINI_PRO, need: "vid" }, best: { re: GEMINI_PRO, need: "vid", effort: "medium" } },
 };
 const cheapModel = (env, kind) => (kind === "photo" ? env.PHOTO_MODEL || env.VIDEO_MODEL : env[MODES[kind].env]);
 function modeModel(list, kind, mode) {
   const r = MODES[kind][mode];
-  if (!r) return null;
+  if (!r?.re) return null; // this mode keeps the Cheap model (and may just think more)
   return list.filter((m) => r.re.test(m.id) && (!r.need || m[r.need])).sort((a, b) => b.created - a.created)[0] || null;
 }
 async function withMode(env, kind, mode) {
@@ -241,6 +244,7 @@ async function withMode(env, kind, mode) {
   const out = { ...env };
   if (m) out[MODES[kind].env] = m.id;
   if (r.effort) out[kind === "video" ? "VIDEO_EFFORT" : "LLM_EFFORT"] = r.effort;
+  if (kind === "photo") out.LLM_ROOM = 3000; // picking 1 of 5 frames needs little thinking: keeps it to cents per video
   return out;
 }
 
@@ -273,9 +277,8 @@ async function models(env) {
   const modes = {};
   for (const kind of Object.keys(MODES)) {
     const cheap = info(cheapModel(env, kind));
-    const bal = modeModel(list, kind, "balanced");
-    const best = modeModel(list, kind, "best");
-    modes[kind] = { cheap, balanced: bal ? info(bal.id) : cheap, best: best ? info(best.id) : cheap };
+    const pick = (mode) => { const m = modeModel(list, kind, mode); return { ...(m ? info(m.id) : cheap), effort: MODES[kind][mode]?.effort || null }; };
+    modes[kind] = { cheap, balanced: pick("balanced"), best: pick("best") };
   }
   return { modes, listOk: list.length > 0 };
 }
@@ -309,7 +312,8 @@ async function llmOnce(env, messages, { model, jsonMode = true, maxTokens = 4000
       model: model || env.MODEL,
       messages,
       // Best mode: think harder (reasoning tokens count toward max_tokens, so leave room for them)
-      max_tokens: env.LLM_EFFORT ? maxTokens + 16000 : maxTokens,
+      // OpenRouter turns effort into a share of max_tokens for Gemini/Claude, so this room also caps the cost
+      max_tokens: env.LLM_EFFORT ? maxTokens + (env.LLM_ROOM || 16000) : maxTokens,
       ...(env.LLM_EFFORT ? { reasoning: { effort: env.LLM_EFFORT } } : {}),
       ...(jsonMode ? { response_format: { type: "json_object" } } : {}),
     }),
@@ -936,7 +940,7 @@ Find where the video shows this step. Return ONLY JSON:
 // says which one actually shows the part (and where), or that none does – so a step never gets a
 // photo of the wrong moment, and the orange box is drawn on the photo the user really sees.
 async function pickFrame(env, { car, problem, step = {}, frames }) {
-  if (!Array.isArray(frames) || !frames.length || frames.length > 4) throw new Error("Send 1-4 frames");
+  if (!Array.isArray(frames) || !frames.length || frames.length > 6) throw new Error("Send 1-6 frames");
   if (frames.some((f) => typeof f !== "string" || !f.startsWith("data:image/jpeg;base64,") || f.length > 700000)) throw new Error("Bad frame");
   const clip = (x, n) => String(x || "").slice(0, n);
   const content = [
@@ -1091,11 +1095,12 @@ async function storyboard({ video, times } = {}) {
   catch (e) { return await thumbFrames(video, times, e); }
   const per = sb.cols * sb.rows;
   const sec = sb.interval / 1000;
-  // up to 3 candidate frames per time: just before, at, just after
+  // up to 5 candidate frames per time (two before, at, two after): step times are often a few seconds
+  // off, and YouTube's preview frames are small, so the AI gets more chances at a clear view of the part
   const frames = times.map((t) => {
     const at = Math.max(0, Number(t) || 0);
     const mid = Math.min(sb.count - 1, Math.floor(at / sec));
-    return [...new Set([mid - 1, mid, mid + 1].map((k) => Math.max(0, Math.min(sb.count - 1, k))))].map((k) => ({
+    return [...new Set([mid - 2, mid - 1, mid, mid + 1, mid + 2].map((k) => Math.max(0, Math.min(sb.count - 1, k))))].map((k) => ({
       sheet: Math.floor(k / per), col: (k % per) % sb.cols, row: Math.floor((k % per) / sb.cols), at: +(k * sec).toFixed(1),
     }));
   });
