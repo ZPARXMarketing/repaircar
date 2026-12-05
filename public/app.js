@@ -233,7 +233,11 @@ function updateLoginBtn() {
   b.title = LOGGED_IN ? "Logged in – tap to log out" : "Log in to use the AI and sync";
 }
 
+// Which Settings > AI models job each AI call belongs to (settings.js). The pick rides along as body.model.
+const AI_JOB_OF = { "/api/diagnose": "chat", "/api/ask": "chat", "/api/videos": "search", "/api/breakdown": "video", "/api/stepinfo": "video", "/api/pickframe": "photo", "/api/prices": "parts", "/api/jobsteps": "steps" };
 async function api(path, body, { timeout = 120000, tries = 0 } = {}) {
+  const pick = state.models?.[AI_JOB_OF[path]];
+  if (pick && body && !body.model) body = { ...body, model: pick };
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeout);
   let res;
@@ -980,7 +984,8 @@ function renderBreakdown() {
     <div class="banner">
         <div><b>📸 ${!nPhotos ? "This video has no screenshots yet" : missing.length ? `${missing.length} of ${(b.steps || []).length} steps have no screenshot` : `All ${nPhotos} steps have a screenshot`}</b><br><span class="muted">${nPhotos
           ? "Bad or missing ones? Fetch them again here, or tap <b>↻ Retake</b> on one step below."
-          : "Pulls a frame for each step from YouTube and lets the AI pick the clearest one. Works on any device."}${cap ? " <b>🖥 Sharper</b> records this tab instead: bigger photos, takes a few minutes." : ""}</span>${failNote}</div>
+          : "Pulls a frame for each step from YouTube and lets the AI pick the clearest one. Works on any device."}${cap ? " <b>🖥 Sharper</b> records this tab instead: bigger photos, takes a few minutes." : ""}</span>${failNote}
+          ${SHARE ? "" : `<label class="pick-model">AI that picks the photos <select id="photoModel" data-models="photo"></select></label>`}</div>
         <div class="row">
           ${missing.length && nPhotos ? `<button class="primary" id="cloudMissing">↻ Fetch the ${missing.length} missing</button>` : ""}
           <button class="${missing.length && nPhotos ? "" : "primary"}" id="cloudAll">${capFail[v.id] && !nPhotos ? "↻ Retry screenshots" : nPhotos ? "↻ Re-fetch all screenshots" : "📸 Fetch screenshots"}</button>
@@ -1036,6 +1041,11 @@ function renderBreakdown() {
   $("#askVideo").onclick = () => askBox($("#askVideoBox"), active().problem, `Watching video "${v.title}". Steps: ${(b.steps || []).map((s) => s.title).join("; ")}`);
   if ($("#captureAll")) $("#captureAll").onclick = (e) => captureVideo(v.id, { btn: e.currentTarget });
   el.querySelectorAll("[data-retake]").forEach((n) => (n.onclick = () => reshoot(v.id, [+n.dataset.retake], n)));
+  if ($("#photoModel")) {
+    fillModelSelects();
+    $("#photoModel").onchange = (e) => { photoOnce = e.target.value; toast(photoOnce ? `Photos on this page now use ${shortName(photoOnce)}` : "Photos use your Settings choice again"); };
+    if (!MODELS && LOGGED_IN) loadModels();
+  }
   if ($("#cloudAll")) $("#cloudAll").onclick = (e) => cloudShots(v.id, { btn: e.currentTarget });
   if ($("#cloudMissing")) $("#cloudMissing").onclick = (e) => cloudShots(v.id, { btn: e.currentTarget, only: missing });
   if ($("#snapNow")) $("#snapNow").onclick = () => snapNow();
@@ -1921,6 +1931,7 @@ async function pickFrame(step, top) {
       car: state.car, problem: state.problem,
       step: { title: step.title, detail: step.detail, look_at: step.look_at },
       frames: top.map((s) => s.small),
+      ...(photoOnce ? { model: photoOnce } : {}), // one-off pick in the 📸 banner beats Settings
     }, { timeout: 45000 });
   } catch { return null; }
 }

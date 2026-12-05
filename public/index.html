@@ -7,7 +7,7 @@
   <script>
     // Legible boot: apply the saved theme before first paint (no flash)
     try {
-      // App defaults (once): dark background, 18px Inter. Change any time with the Aa button.
+      // App defaults (once): dark background, 18px Inter. Change any time in ⚙ Settings.
       if (!localStorage.getItem("crh.defaults.v1")) {
         var d = JSON.parse(localStorage.getItem("legible.prefs.v1") || "{}");
         d.version = 1; d.theme = "dark"; d.font = "inter"; d.sizePx = 18; d.preset = "custom";
@@ -105,7 +105,7 @@
   <div id="lightbox" class="hidden"></div>
   <div id="toast" class="hidden"></div>
 
-  <!-- Legible reader: the "Aa" button – theme, text size, spacing, contrast -->
+  <!-- ⚙ Settings: the Legible reader panel (theme, text size, spacing, contrast) with AI models on top (settings.js) -->
   <legible-reader target="body" presets="all" load-fonts></legible-reader>
   <script type="module" src="/legible/legible-reader.js"></script>
 
@@ -114,6 +114,7 @@
   <script src="/home.js"></script>
   <script src="/merge.js"></script>
   <script src="/bench.js"></script>
+  <script src="/settings.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>
