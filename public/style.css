@@ -411,3 +411,7 @@ button.bn-rate { flex: none; font-size: 1em; white-space: nowrap; }
 #spendBtn i { font-style: normal; color: var(--ink-2); font-size: .8em; margin-left: 2px; }
 #spendBtn[data-state="err"] { color: var(--ink-2); }
 @media (max-width: 600px) { #spendBtn { padding: 0 var(--space-2); } #spendBtn .sp-dw { display: none; } }
+/* Video search: how many of the fan-out searches found each video, and what was searched */
+.video .found { color: var(--success); font-size: .875em; font-weight: 600; }
+.searched { margin-bottom: var(--space-2); }
+.searched summary { cursor: pointer; min-height: var(--target-min); display: flex; align-items: center; }

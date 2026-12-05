@@ -648,68 +648,145 @@ function isoDuration(d = "") {
   return h ? `${h}:${String(mi).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${mi}:${String(s).padStart(2, "0")}`;
 }
 
-/* ----------------------------- videos (ordered playlist) ----------------------------- */
+/* ----------------------------- videos (ordered playlist) -----------------------------
+   Query fan-out: the AI writes 5-10 different searches for the same job (the words people
+   actually use: "strut replacement", "front strut assembly", "quick strut", ...), all run at once,
+   results merge by video id, and each video gets a score:
+     found by many searches (strongest sign it's on-topic) + high in those results
+     + exact car in the title + views + sensible length + not ancient
+     + your own ⭐ ratings / ♥ favorite from past jobs (prefs, sent by the app).
+   The AI then picks and orders 5-8 from the top-scored candidates. Each video carries
+   found/of ("found in 4 of 7 searches") for the list. */
 
-async function findVideos(env, { car, problem, mode = "fix" }) {
+// "1.2M views" / "12,345 views" / "1,234" -> number (0 when unknown)
+function viewCount(s = "") {
+  const m = String(s).replace(/,/g, "").match(/([\d.]+)\s*([KMB])?/i);
+  if (!m) return 0;
+  return Math.round(parseFloat(m[1]) * ({ K: 1e3, M: 1e6, B: 1e9 }[(m[2] || "").toUpperCase()] || 1));
+}
+// "12:34" / "1:02:03" -> seconds (0 when unknown)
+const lengthSecs = (s = "") => String(s).split(":").map(Number).reduce((a, n) => (isNaN(n) ? NaN : a * 60 + n), 0) || 0;
+// "3 years ago" / "Streamed 2 months ago" / "2019-05-01" -> age in years (null when unknown)
+function ageYears(s = "") {
+  const m = String(s).match(/(\d+)\s*(second|minute|hour|day|week|month|year)/i);
+  if (m) return +m[1] * { second: 0, minute: 0, hour: 0, day: 1 / 365, week: 1 / 52, month: 1 / 12, year: 1 }[m[2].toLowerCase()];
+  const d = Date.parse(s);
+  return isNaN(d) ? null : (Date.now() - d) / 3.156e10;
+}
+// How well a title names this car: model +15, make +5, a year (or year range) that covers it +5.
+function carMatch(title, car = {}) {
+  const t = ` ${String(title).toLowerCase().replace(/[^a-z0-9]+/g, " ")} `;
+  const has = (w) => w && t.includes(` ${String(w).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()} `);
+  let s = 0;
+  if (has(car.model)) s += 15;
+  if (has(car.make)) s += 5;
+  const y = +car.year;
+  if (y) {
+    const ranges = [...String(title).matchAll(/\b((?:19|20)\d\d)\s*(?:[-–]\s*((?:19|20)?\d\d))?\b/g)];
+    if (ranges.some((r) => { const a = +r[1], b = r[2] ? +(r[2].length === 2 ? r[1].slice(0, 2) + r[2] : r[2]) : a; return y >= a && y <= b; })) s += 5;
+  }
+  return s;
+}
+function scoreVideo(v, M, car, prefs) {
+  const hits = v.hits.length;
+  let s = (hits / M) * 40 + v.pos.reduce((a, p) => a + (1 - p / 10), 0) / v.pos.length * 10;
+  s += carMatch(v.title, car);
+  s += Math.min(18, Math.log10(viewCount(v.views) + 1) * 3);
+  const len = lengthSecs(v.length);
+  if (len && len < 90) s -= 20; // shorts
+  else if (len >= 180 && len <= 2700) s += 5;
+  else if (len > 3600) s -= 5;
+  const age = ageYears(v.published);
+  if (age != null) s -= Math.min(6, Math.max(0, age - 4)); // a little off per year past 4
+  const p = prefs[v.id];
+  if (p) s += (p.fav ? 15 : 0) + (p.r ? (p.r - 2.5) * 6 : 0);
+  return Math.round(s * 10) / 10;
+}
+
+async function findVideos(env, body) {
+  const { car, problem, mode = "fix" } = body;
+  const prefs = body.prefs && typeof body.prefs === "object" ? body.prefs : {};
   const carStr = carString(car);
   const plan = await llm(env, [
     {
       role: "system",
-      content: mode === "check"
-        ? `Create YouTube search queries for videos that show how to TEST / CONFIRM a suspected car problem (not how to repair it).
-Return JSON: {"queries":[{"stage":"stage name","query":"youtube search"}]}
-Use 2-3 stages, e.g. "Symptoms to look for", "How to test it". Include year, make, model. Keep queries short.`
-        : `Create YouTube search queries to help a DIYer fix a car problem from start to finish.
-Return JSON: {"queries":[{"stage":"stage name","query":"youtube search"}]}
-Use 3-5 stages in the order the owner would need them, e.g.:
-"Confirm the diagnosis" (testing), "Parts & tools", "Removal / replacement", "Reassembly & final checks".
-Queries must include year, make, model (and engine if relevant). Keep queries short like a real person types.`,
+      content: (mode === "check"
+        ? `Write YouTube searches for videos that show how to TEST / CONFIRM a suspected car problem (not how to repair it).
+Stages, e.g. "Symptoms to look for", "How to test it". Write 5-7 searches.`
+        : `Write YouTube searches to help a DIYer fix a car problem from start to finish.
+Stages in the order the owner needs them, e.g. "Confirm the diagnosis", "Removal / replacement", "Reassembly & final checks". Write 6-10 searches.`) + `
+Most searches should be the SAME job worded differently, the way different mechanics title their videos: other names for the part
+(e.g. "strut replacement", "front strut assembly install", "quick strut", "coil spring and strut", "shock absorber replacement"),
+DIY vs mechanic wording, "how to" vs "replace" vs "install". Each search must find something the others might miss.
+Most include year, make, model (engine if relevant); 1-2 use only make + model or the platform/generation name, since many
+videos cover a range of years. Keep them short like a real person types.
+Return JSON: {"queries":[{"stage":"stage name","query":"youtube search"}]}`,
     },
     { role: "user", content: `Vehicle: ${carStr}\nProblem: ${problem.name || problem}\nHint: ${problem.search_hint || ""}` },
   ]);
 
-  const queries = (plan.queries || []).slice(0, 5);
-  const results = await Promise.all(queries.map((q) => searchYouTube(env, q.query, 8)));
+  const seenQ = new Set();
+  const queries = (plan.queries || [])
+    .filter((q) => q?.query && !seenQ.has(q.query.toLowerCase().trim()) && seenQ.add(q.query.toLowerCase().trim()))
+    .slice(0, 10);
+  const results = await Promise.all(queries.map((q) => searchYouTube(env, String(q.query).slice(0, 120), 10).catch(() => [])));
+  const ran = results.filter((r) => r.length).length; // searches YouTube actually answered
 
-  const seen = new Set();
-  const candidates = [];
-  queries.forEach((q, i) => {
-    for (const v of results[i]) {
-      if (seen.has(v.id)) continue;
-      seen.add(v.id);
-      candidates.push({ ...v, foundFor: q.stage });
-    }
-  });
-  if (!candidates.length) {
-    return { videos: [], note: "YouTube search returned nothing. If this keeps happening, add a YOUTUBE_API_KEY secret." };
+  const byId = {};
+  queries.forEach((q, i) => results[i].forEach((v, pos) => {
+    const c = (byId[v.id] ||= { ...v, hits: [], pos: [], stages: [] });
+    if (c.hits.includes(i)) return;
+    c.hits.push(i); c.pos.push(pos);
+    if (q.stage && !c.stages.includes(q.stage)) c.stages.push(q.stage);
+  }));
+  const M = Math.max(1, ran);
+  const pool = Object.values(byId).map((v) => ({ ...v, score: scoreVideo(v, M, car, prefs) })).sort((a, b) => b.score - a.score);
+  const searched = queries.map((q) => q.query);
+  if (!pool.length) {
+    return { videos: [], searched, note: "YouTube search returned nothing. If this keeps happening, add a YOUTUBE_API_KEY secret." };
   }
+  const top = pool.slice(0, 16);
+  const shape = (v, extra) => ({
+    id: v.id, title: v.title, channel: v.channel, length: v.length, views: v.views, published: v.published,
+    found: v.hits.length, of: M, score: v.score, ...extra,
+  });
 
-  const ranked = await llm(env, [
-    {
-      role: "system",
-      content: mode === "check"
-        ? `You pick and ORDER the best YouTube videos that show how to TEST / CONFIRM a suspected car problem before buying parts.
-Strongly prefer the exact vehicle. Skip pure repair videos, shorts and clickbait.
-Return JSON: {"playlist":[{"id":"videoId","stage":"stage name","why":"one line on what test it shows"}]}
-2-5 videos. Only use ids from the list.`
-        : `You pick and ORDER the best YouTube videos to walk a DIYer through a repair from start to finish.
-Strongly prefer videos for the exact same vehicle generation/engine. Prefer clear, well-viewed how-to videos from real mechanics. Skip shorts, ads, unrelated models, clickbait.
-Return JSON: {"playlist":[{"id":"videoId","stage":"stage name","why":"one line on what this video gives them / what to watch for"}]}
-Order by the sequence they should be watched (diagnose first, then the fix). 4-8 videos total. Only use ids from the list.`,
-    },
-    {
-      role: "user",
-      content: `Vehicle: ${carStr}\nProblem: ${problem.name || problem}\n\nCandidates:\n${candidates
-        .map((v) => `- id=${v.id} | ${v.title} | ${v.channel} | ${v.length} | ${v.views} | found for: ${v.foundFor}`)
-        .join("\n")}`,
-    },
-  ]);
+  let ranked;
+  try {
+    ranked = await llm(env, [
+      {
+        role: "system",
+        content: (mode === "check"
+          ? `You pick and ORDER the best YouTube videos that show how to TEST / CONFIRM a suspected car problem before buying parts.
+Skip pure repair videos, shorts and clickbait. 2-5 videos.
+Return JSON: {"playlist":[{"id":"videoId","stage":"stage name","why":"one line on what test it shows"}]}`
+          : `You pick and ORDER the best YouTube videos to walk a DIYer through a repair from start to finish.
+Prefer clear how-to videos from real mechanics. Skip shorts, ads, unrelated models, clickbait. 5-8 videos.
+Order by the sequence they should be watched (diagnose first, then the fix).
+Return JSON: {"playlist":[{"id":"videoId","stage":"stage name","why":"one line on what this video gives them / what to watch for"}]}`) + `
+Candidates come pre-scored: "found in N of M searches" is the strongest sign a video is on-topic (it surfaced under many different
+wordings); score also counts exact-car title match, views, sensible length, recency and the owner's own past ratings (♥/★).
+Favour high scores, but the exact vehicle generation/engine beats raw popularity, and don't pick two videos that do the same thing
+unless both are excellent. Only use ids from the list.`,
+      },
+      {
+        role: "user",
+        content: `Vehicle: ${carStr}\nProblem: ${problem.name || problem}\nSearches run: ${M}\n\nCandidates (best score first):\n${top
+          .map((v) => `- id=${v.id} | score ${v.score} | found in ${v.hits.length} of ${M} searches | ${v.title} | ${v.channel} | ${v.length} | ${v.views} | ${v.published || ""}${prefs[v.id]?.fav ? " | ♥ owner's favorite" : ""}${prefs[v.id]?.r ? ` | owner rated ★${prefs[v.id].r}` : ""} | stages: ${v.stages.join(", ")}`)
+          .join("\n")}`,
+      },
+    ]);
+  } catch { ranked = {}; }
 
-  const byId = Object.fromEntries(candidates.map((v) => [v.id, v]));
-  const videos = (ranked.playlist || [])
-    .filter((p) => byId[p.id])
-    .map((p) => ({ ...byId[p.id], stage: p.stage, why: p.why }));
-  return { videos };
+  const topBy = Object.fromEntries(top.map((v) => [v.id, v]));
+  const used = new Set();
+  let videos = (ranked.playlist || [])
+    .filter((p) => topBy[p.id] && !used.has(p.id) && used.add(p.id))
+    .slice(0, 8)
+    .map((p) => shape(topBy[p.id], { stage: p.stage || topBy[p.id].stages[0] || "", why: p.why || "" }));
+  // The picker failed or returned nothing usable: fall back to the best scores.
+  if (!videos.length) videos = top.slice(0, mode === "check" ? 4 : 6).map((v) => shape(v, { stage: v.stages[0] || "", why: "" }));
+  return { videos, searched };
 }
 
 /* ----------------------------- breakdown (timestamped steps) ----------------------------- */
