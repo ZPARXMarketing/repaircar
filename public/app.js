@@ -1032,12 +1032,12 @@ function renderBreakdown() {
     <div class="banner">
         <div><b>📸 ${!nPhotos ? "This video has no screenshots yet" : missing.length ? `${missing.length} of ${(b.steps || []).length} steps have no screenshot` : `All ${nPhotos} steps have a screenshot`}</b><br><span class="muted">${nPhotos
           ? "Bad or missing ones? Fetch them again here, or tap <b>↻ Retake</b> on one step below."
-          : "Pulls a frame for each step from YouTube and lets the AI pick the clearest one. Works on any device."}${cap ? " <b>🖥 Sharper</b> records this tab instead: bigger photos, takes a few minutes." : ""}</span>${failNote}
+          : "Pulls a frame for each step from YouTube and lets the AI pick the clearest one. Works on any device."}${cap ? " <b>🖥 Sharper</b> records this tab instead: bigger photos, takes a few minutes. <b>🎯 Pick photos myself</b>: the video plays and you press Space (or click) at the right moments, as many per step as you like." : ""}</span>${failNote}
           ${SHARE ? "" : `<div class="pick-model"><span>AI that picks the photos</span><div id="photoMode" data-modes="photo"></div></div>`}</div>
         <div class="row">
           ${missing.length && nPhotos ? `<button class="primary" id="cloudMissing">↻ Fetch the ${missing.length} missing</button>` : ""}
           <button class="${missing.length && nPhotos ? "" : "primary"}" id="cloudAll">${capFail[v.id] && !nPhotos ? "↻ Retry screenshots" : nPhotos ? "↻ Re-fetch all screenshots" : "📸 Fetch screenshots"}</button>
-          ${cap ? `<button class="quiet" id="captureAll" title="Records this tab: pick it in the share popup">🖥 Sharper (this computer)</button>` : ""}
+          ${cap ? `<button class="quiet" id="captureAll" title="Records this tab: pick it in the share popup">🖥 Sharper (this computer)</button><button class="quiet" id="captureManual" title="The video plays full screen; you press Space or click to take each photo">🎯 Pick photos myself</button>` : ""}
           ${nPhotos && !SHARE ? `<button class="quiet" id="delAllPhotos" title="Delete every photo of this video's steps">🗑 Delete all photos</button>` : ""}
         </div>
       </div>
@@ -1088,6 +1088,7 @@ function renderBreakdown() {
   el.querySelectorAll("[data-dl]").forEach((n) => (n.onclick = () => download(photos[shotKey(v.id, +n.dataset.dl)], `${v.title} - step ${+n.dataset.dl + 1}`)));
   $("#askVideo").onclick = () => askBox($("#askVideoBox"), active().problem, `Watching video "${v.title}". Steps: ${(b.steps || []).map((s) => s.title).join("; ")}`);
   if ($("#captureAll")) $("#captureAll").onclick = (e) => captureVideo(v.id, { btn: e.currentTarget });
+  if ($("#captureManual")) $("#captureManual").onclick = () => manualCapture(v.id);
   el.querySelectorAll("[data-retake]").forEach((n) => (n.onclick = () => reshoot(v.id, [+n.dataset.retake], n)));
   if ($("#photoMode")) {
     fillModePickers();
@@ -1869,6 +1870,8 @@ let lastMouseMove = 0;
 const MOUSE_QUIET_MS = 3000; // YouTube hides its hover controls after the mouse rests
 const SETTLE_MS = 2000; // after a jump, play this long before grabbing: YouTube's ⏸/▶ flash takes ~1s to fade
 const LOOK = [-3, -2.25, -1.5, -0.75, 0, 0.75, 1.5, 2.25, 3]; // seconds around the step's timestamp
+const RUN_ON = 30; // next step starts within this many seconds: keep playing to it instead of jumping
+let smooth = false; // the player has been playing cleanly since our last jump (no icons on screen)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Small grayscale copy of a frame, for scoring.
@@ -1938,20 +1941,28 @@ async function burst(t, offsets, label) {
   const targets = [...new Set(offsets.map((o) => Math.max(0.3, t + o)))].filter((x) => !dur || x < dur - 2).sort((a, b) => a - b);
   const shots = [];
   if (!targets.length) return shots;
-  const deadline = Date.now() + 15000 + (targets[targets.length - 1] - targets[0]) * 1000;
   const steady = () => player.getPlayerState() === YT.PlayerState.PLAYING && mouseQuiet();
+  const ahead = targets[0] - (player.getCurrentTime?.() || 0);
+  const deadline = Date.now() + 15000 + (targets[targets.length - 1] - targets[0]) * 1000 + (smooth && ahead > 0 && ahead < RUN_ON ? ahead * 1000 : 0);
   let k = 0;
   while (k < targets.length && Date.now() < deadline) {
-    player.seekTo(Math.max(0, targets[k] - 1.5), true); // a little early: the jump needs a moment to settle
-    if (!(await settle(deadline, label))) continue;
+    // Already playing smoothly and the next frame is just ahead: let it play on to it. No jump means
+    // no loading/⏸ flash and no settle wait (steps are taken in time order, so this is most of them).
+    const gap = targets[k] - player.getCurrentTime();
+    if (!(smooth && steady() && gap > 0.2 && gap < RUN_ON)) {
+      smooth = false;
+      player.seekTo(Math.max(0, targets[k] - 1.5), true); // a little early: the jump needs a moment to settle
+      if (!(await settle(deadline, label))) continue;
+      smooth = true;
+    }
     for (; k < targets.length && Date.now() < deadline; k++) {
       while (player.getCurrentTime() < targets[k] && steady() && Date.now() < deadline) await sleep(40);
-      if (!steady()) break; // stalled or mouse moved: jump back for this frame
+      if (!steady()) { smooth = false; break; } // stalled or mouse moved: jump back for this frame
       const before = gray(grabPlayerFrame());
       await sleep(120);
       const c = grabPlayerFrame();
       const at = player.getCurrentTime();
-      if (!steady()) break;
+      if (!steady()) { smooth = false; break; }
       if (isBlank(c)) continue;
       const g = gray(c);
       shots.push({ at, c, sharp: sharpness(g), motion: motion(before, g) });
@@ -2097,13 +2108,15 @@ async function captureVideo(vid, { btn = null, only = null } = {}) {
     task.set("Loading the video");
     await makePlayer(v.id, { force: true, clean: true });
     player.mute();
-    player.seekTo(Math.max(0, (steps[todo[0]]?.t || 0) - 1.5), true);
+    const order = [...todo].sort((a, b) => (+steps[a].t || 0) - (+steps[b].t || 0)); // time order: the video plays straight through
+    smooth = false;
+    player.seekTo(Math.max(0, (+steps[order[0]]?.t || 0) + LOOK[0] - 1.5), true);
     player.playVideo();
     await waitPlaying(10000);
 
     // Look at every step; its AI check runs in the background while we move on to the next.
     const jobs = [];
-    for (const [n, i] of todo.entries()) {
+    for (const [n, i] of order.entries()) {
       say(`📸 Taking step photos… ${n + 1}/${todo.length}`);
       task.set(`Grabbing frames · step ${n + 1} of ${todo.length}`);
       const shots = await burst(steps[i].t, LOOK, label);
@@ -2171,6 +2184,172 @@ async function waitPlaying(timeout = 6000) {
   }
 }
 
+// ---- 🎯 Pick photos yourself (computer) ----
+// The video plays full screen with no YouTube controls or icons; the step it's on shows at the top.
+// Space or a click on the video = a photo for that step (as many per step as you like).
+// P pause/play · ←/→ 5s (Shift 1s) · ↑/↓ step before/next · M sound · Z undo last · Esc done.
+let manual = null;
+async function manualCapture(vid) {
+  if (capturing) return toast("Already taking screenshots. One at a time: it uses this tab's player.", 6000);
+  const entry = state.breakdowns?.[vid];
+  if (!entry) return toast("Open that video's steps first");
+  const { video: v, data: b } = entry;
+  const steps = b.steps || [];
+  if (!steps.length) return toast("This video has no steps yet");
+  try { await ensureCapture(); } catch (e) { return toast("Capture cancelled: " + e.message); }
+  capturing = true;
+  if (view !== "job") go("job");
+  if (state.active !== vid) { state.active = vid; save(); }
+  renderBreakdown();
+  openSec("breakdown");
+  const wrap = $(".player-wrap");
+  wrap.classList.add("capturing", "manual");
+  const shield = document.createElement("div"); // the iframe never sees the mouse, so YouTube never shows its ⏸ button
+  shield.className = "shield manual";
+  shield.title = "Click to take a photo";
+  const bar = document.createElement("div");
+  bar.className = "man-bar";
+  bar.innerHTML = `
+    <div class="man-step" aria-live="polite"><b>Loading the video…</b></div>
+    <div class="man-msg" aria-live="assertive"></div>
+    <img class="man-last hidden" alt="Last photo">
+    <div class="man-btns">
+      <button data-m="prev" title="Step before (↑)">⏮</button>
+      <button data-m="back" title="Back 5 s (←, Shift ← = 1 s)">−5s</button>
+      <button data-m="play" title="Pause / play (P)">⏯</button>
+      <button data-m="fwd" title="Forward 5 s (→, Shift → = 1 s)">+5s</button>
+      <button data-m="next" title="Next step (↓)">⏭</button>
+      <button data-m="speed" title="Speed: 1× → ½× → ¼× (− / +)">1×</button>
+      <button data-m="mute" title="Sound on/off (M)">🔇</button>
+      <button data-m="undo" title="Undo the last photo (Z)" disabled>↶</button>
+      <button data-m="snap" class="primary" title="Photo for this step (Space, or click the video)">📸 Snap</button>
+      <button data-m="done" title="Finish (Esc)">✓ Done</button>
+    </div>
+    <div class="man-keys">Space or click the video = 📸 · P pause · ←/→ 5s (Shift 1s) · ↑/↓ step · −/+ slower/faster · Z undo · Esc done</div>`;
+  document.body.append(shield, bar);
+
+  const taken = []; // [{i, key, id, mark}] this session, for Z
+  const perStep = {};
+  const order = steps.map((x, i) => ({ i, t: +x.t || 0 })).sort((a, b) => a.t - b.t || a.i - b.i);
+  let cur = 0, muted = true, busySnap = false, sp = 0;
+  const SPEEDS = [1, 0.5, 0.25]; // slow motion makes the right moment easier to hit
+  const setSpeed = (k) => { sp = Math.max(0, Math.min(SPEEDS.length - 1, k)); player.setPlaybackRate?.(SPEEDS[sp]); btn("speed").textContent = ["1×", "½×", "¼×"][sp]; msg(`Speed ${["normal", "half", "quarter"][sp]}`); };
+  const now = () => { try { return player.getCurrentTime() || 0; } catch { return 0; } };
+  const btn = (m) => bar.querySelector(`[data-m="${m}"]`);
+  let msgT;
+  const msg = (text) => { const el = bar.querySelector(".man-msg"); el.textContent = text; clearTimeout(msgT); msgT = setTimeout(() => (el.textContent = ""), 3500); };
+  const paint = () => {
+    if (!playerReady) return;
+    const t = now();
+    cur = snapTarget(v.id, steps, t);
+    const s = steps[cur], pos = order.findIndex((x) => x.i === cur), nx = order[pos + 1];
+    const have = orderedPhotos(v.id, s, cur).length;
+    const html = `<span class="man-n">Step ${cur + 1} of ${steps.length}</span> <b>${esc(s?.title || "(untitled)")}</b>
+      <span class="muted">· ${fmtTime(t)}${nx ? ` · next step at ${fmtTime(nx.t)}` : ""} · 📸 ${have}${perStep[cur] ? ` (${perStep[cur]} new)` : ""}</span>`;
+    const el = bar.querySelector(".man-step");
+    if (el.innerHTML !== html) el.innerHTML = html;
+    btn("play").textContent = player.getPlayerState?.() === YT.PlayerState.PLAYING ? "⏸" : "▶";
+  };
+  const jump = (t) => { player.seekTo(Math.max(0, t), true); setTimeout(paint, 150); };
+  const toStep = (d) => {
+    const pos = order.findIndex((x) => x.i === cur);
+    const to = order[Math.max(0, Math.min(order.length - 1, pos + d))];
+    snapStep = { vid: v.id, i: to.i };
+    jump(to.t - 1);
+    if (player.getPlayerState() !== YT.PlayerState.PLAYING) player.playVideo();
+  };
+  const snap = async () => {
+    if (busySnap || !playerReady) return;
+    busySnap = true;
+    try {
+      if (!capStream?.active) await ensureCapture(); // the share was stopped: ask again (this key/click counts)
+      const t = now(), i = snapTarget(v.id, steps, t);
+      const c = grabPlayerFrame();
+      if (isBlank(c)) return msg("That frame is black – let the video play a moment and try again");
+      undoMark(`photo snapped to step ${i + 1}`, v.id, [i]);
+      const mark = undoStack[undoStack.length - 1];
+      const img = c.toDataURL("image/jpeg", 0.9);
+      const r = await addSnap(v.id, i, img, t);
+      taken.push({ i, ...r, mark });
+      perStep[i] = (perStep[i] || 0) + 1;
+      // feedback stays in the bar: anything drawn over the video would end up in the next photo
+      const im = bar.querySelector(".man-last");
+      im.src = img; im.classList.remove("hidden");
+      im.classList.remove("go"); void im.offsetWidth; im.classList.add("go");
+      msg(`📸 Saved to step ${i + 1}${r.n > 1 ? ` (${r.n} photos now)` : ""}`);
+      btn("undo").disabled = false;
+      paint();
+    } catch (e) {
+      msg(`Couldn't take that one: ${e.message}`);
+    } finally { busySnap = false; }
+  };
+  const unsnap = async () => {
+    const x = taken.pop();
+    if (!x) return;
+    const s = steps[x.i];
+    if (x.id) {
+      s.extra = (s.extra || []).filter((id) => id !== x.id);
+      if (s.xt) delete s.xt[x.id];
+    } else delete s.mt;
+    await photoDel(x.key, { cloud: true });
+    perStep[x.i]--;
+    if (undoStack[undoStack.length - 1] === x.mark) { undoStack.pop(); updateUndoBtn(); }
+    save();
+    const im = bar.querySelector(".man-last"), prev = taken[taken.length - 1];
+    if (prev) im.src = photos[prev.key]; else im.classList.add("hidden");
+    btn("undo").disabled = !taken.length;
+    msg(`↶ Removed the last photo from step ${x.i + 1}`);
+    paint();
+  };
+  let finish;
+  const done = new Promise((r) => (finish = r));
+  const act = {
+    snap, done: () => finish(), undo: unsnap,
+    play: () => (player.getPlayerState() === YT.PlayerState.PLAYING ? player.pauseVideo() : player.playVideo(), setTimeout(paint, 150)),
+    back: (k = 5) => jump(now() - k), fwd: (k = 5) => jump(now() + k),
+    prev: () => toStep(-1), next: () => toStep(1),
+    speed: () => setSpeed((sp + 1) % SPEEDS.length),
+    mute: () => { muted = !muted; muted ? player.mute() : player.unMute(); btn("mute").textContent = muted ? "🔇" : "🔊"; },
+  };
+  bar.querySelectorAll("[data-m]").forEach((n) => (n.onclick = (e) => { e.currentTarget.blur(); act[n.dataset.m](); }));
+  shield.addEventListener("click", snap);
+  const keys = (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) { if (e.key.toLowerCase() === "z") { e.preventDefault(); e.stopImmediatePropagation(); unsnap(); } return; }
+    const k = e.key.toLowerCase();
+    const f = { " ": snap, enter: snap, s: snap, p: act.play, k: act.play, arrowleft: () => act.back(e.shiftKey ? 1 : 5), arrowright: () => act.fwd(e.shiftKey ? 1 : 5),
+      arrowup: act.prev, arrowdown: act.next, m: act.mute, "-": () => setSpeed(sp + 1), _: () => setSpeed(sp + 1), "=": () => setSpeed(sp - 1), "+": () => setSpeed(sp - 1), z: unsnap, u: unsnap, escape: act.done }[k];
+    if (!f) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    if (!e.repeat || k.startsWith("arrow")) f();
+  };
+  document.addEventListener("keydown", keys, true);
+  manual = { vid: v.id };
+  let tick;
+  try {
+    await makePlayer(v.id, { force: true, clean: true });
+    smooth = false;
+    const a = snapStep?.vid === v.id && steps[snapStep.i] ? snapStep.i : order[0].i; // start where you last pressed ▶, else the first step
+    snapStep = { vid: v.id, i: a };
+    player.seekTo(Math.max(0, (+steps[a].t || 0) - 1), true);
+    player.playVideo();
+    tick = setInterval(paint, 250);
+    await done;
+  } finally {
+    clearInterval(tick);
+    document.removeEventListener("keydown", keys, true);
+    manual = null;
+    capturing = false;
+    clearTimeout(msgT);
+    shield.remove(); bar.remove();
+    wrap.classList.remove("capturing", "manual");
+    if (capStream?.active) capStream.getTracks().forEach((t) => t.stop());
+    await makePlayer(v.id, { force: true }); // back to the normal player
+    renderBreakdown(); renderVideos();
+    const nSteps = Object.values(perStep).filter((n) => n > 0).length;
+    toast(taken.length ? `📸 ${taken.length} photo${taken.length === 1 ? "" : "s"} added to ${nSteps} step${nSteps === 1 ? "" : "s"} ✔` : "No photos taken", 5000);
+  }
+}
+
 // Which step a 📸 Snap frame belongs to. The step you pressed ▶ Play on wins until the video
 // reaches the next step's start; otherwise the step whose start is the latest one before now
 // (by time, not list order: steps aren't always listed in time order).
@@ -2199,6 +2378,25 @@ setInterval(() => {
   if (el.innerHTML !== html) el.innerHTML = html;
 }, 500);
 
+// Adds a photo to step idx, taken at video time at: the step's main one if it has none yet, otherwise
+// one more in its strip. Returns {n: the step's photo count, key, id (extra id, null = main)}.
+async function addSnap(vid, idx, img, at) {
+  const s = state.breakdowns[vid].data.steps[idx];
+  let n = 1, key = shotKey(vid, idx), id = null;
+  if (!goodShot(key)) { s.mt = +(+at).toFixed(1); await photoPut(key, img); }
+  else {
+    id = Date.now().toString(36) + Math.random().toString(36).slice(2, 4);
+    (s.extra ||= []).push(id);
+    (s.xt ||= {})[id] = +(+at).toFixed(1);
+    key = extraKey(vid, idx, id);
+    await photoPut(key, img);
+    n = s.extra.length + 1;
+  }
+  delete s.miss;
+  save();
+  return { n, key, id };
+}
+
 // i = the step you pressed 📸 on (exact); none = the big 📸 Snap frame button (works it out).
 // vid + el: snap from somewhere else, e.g. the clip playing in a pop-out (el = what to grab).
 async function snapNow(i = null, { vid = null, el = null, asNew = false } = {}) {
@@ -2220,19 +2418,8 @@ async function snapNow(i = null, { vid = null, el = null, asNew = false } = {}) 
     undoMark(`photo snapped to step ${idx + 1}`, v.id, [idx]);
     const c = grabPlayerFrame(el || undefined);
     if (isBlank(c)) return toast("That frame is black – let the video play a second and try again");
-    // Adds a photo: the step's main one if it has none yet, otherwise one more in its strip.
-    const s = b.steps[idx], img = c.toDataURL("image/jpeg", 0.9);
-    let n = 1;
-    if (!goodShot(shotKey(v.id, idx))) { s.mt = +at.toFixed(1); await photoPut(shotKey(v.id, idx), img); }
-    else {
-      const id = Date.now().toString(36);
-      (s.extra ||= []).push(id);
-      (s.xt ||= {})[id] = +at.toFixed(1);
-      await photoPut(extraKey(v.id, idx, id), img);
-      n = s.extra.length + 1;
-    }
-    delete s.miss;
-    save();
+    const s = b.steps[idx];
+    const { n } = await addSnap(v.id, idx, c.toDataURL("image/jpeg", 0.9), at);
     // Stay where you are (on the video), so you can snap again and again to build up a step.
     const y = scrollY;
     if (view === "bench") renderBench();
