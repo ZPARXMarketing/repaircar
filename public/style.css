@@ -432,3 +432,4 @@ button.bn-rate { flex: none; font-size: 1em; white-space: nowrap; }
 .man-msg { flex-basis: 100%; order: 3; min-height: 1.2em; font-weight: 600; color: var(--accent); }
 .man-last.go { animation: manflash .5s ease-out; }
 @keyframes manflash { from { transform: scale(1.25); box-shadow: 0 0 0 6px #fff; } to { transform: none; box-shadow: none; } }
+.man-btns [data-m="snap"] { min-width: 120px; font-size: 1.1em; }
