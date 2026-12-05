@@ -74,6 +74,8 @@ export default {
           return json(await breakdown(env, body));
         case "/api/pickframe":
           return json(await pickFrame(env, body));
+        case "/api/namestep":
+          return json(await nameStep(env, body));
         case "/api/shortlist":
           return json(await shortlistFrames(env, body));
         case "/api/ask":
@@ -221,7 +223,7 @@ function json(data, status = 200, headers = {}) {
 const TIERS = ["cheap", "balanced", "best"];
 const KIND_OF = {
   "/api/diagnose": "text", "/api/ask": "text", "/api/videos": "text", "/api/prices": "text", "/api/jobsteps": "text",
-  "/api/breakdown": "video", "/api/stepinfo": "video", "/api/pickframe": "photo",
+  "/api/breakdown": "video", "/api/stepinfo": "video", "/api/pickframe": "photo", "/api/namestep": "photo",
 };
 // the full (Pro) DeepSeek, newest dated release first, e.g. deepseek-v4-pro-0813 (text only: never used for photos)
 const DEEPSEEK_FULL = /^deepseek\/deepseek-v\d+(\.\d+)?-pro(-\d{4})?$/;
@@ -976,6 +978,22 @@ Return ONLY JSON: {"best": frame number (1-${frames.length}) or 0, "box": [ymin,
   const best = Number.isInteger(r.best) && r.best >= 1 && r.best <= frames.length ? r.best : 0;
   const box = best && Array.isArray(r.box) && r.box.length === 4 && r.box.every((n) => Number.isFinite(+n)) ? r.box.map((n) => Math.round(+n)) : null;
   return { best, box, ui: best ? r.ui === true : false, why: clip(r.why, 120) };
+}
+
+// A step you made from a photo in the snap screen (or by ✂ splitting a step's photos): the photo model
+// names it from that photo and the steps around it. Cheap: one image, short answer.
+async function nameStep(env, { car, problem, frame, before = "", after = "" }) {
+  if (typeof frame !== "string" || !frame.startsWith("data:image/jpeg;base64,") || frame.length > 700000) throw new Error("Bad frame");
+  const clip = (x, n) => String(x || "").slice(0, n);
+  const text = `You are a master mechanic writing one step of a repair guide from a frame of the repair video.
+Vehicle: ${carString(car)}
+Repair: ${clip(problem?.name || problem, 200)}
+${before ? `The step before it: ${clip(before, 200)}\n` : ""}${after ? `The step after it: ${clip(after, 200)}\n` : ""}
+Say what is being done at this moment, as a step. Return ONLY JSON:
+{"title": "short step title, imperative (e.g. Remove the caliper bolts)", "detail": "what to do, 1-2 sentences", "look_at": "what this photo shows: which part, where"}`;
+  const model = env.PHOTO_MODEL || env.VIDEO_MODEL;
+  const r = await llmOnce(env, [{ role: "user", content: [{ type: "text", text }, { type: "image_url", image_url: { url: frame } }] }], { model, maxTokens: 800 });
+  return { title: clip(r.title, 120), detail: clip(r.detail, 500), look_at: clip(r.look_at, 300) };
 }
 
 // 🔍 Thorough photos: the browser sends ~35 small frames (one a second) from the stretch where a step
