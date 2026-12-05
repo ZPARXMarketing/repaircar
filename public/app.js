@@ -1037,7 +1037,7 @@ function renderBreakdown() {
         <div class="row">
           ${missing.length && nPhotos ? `<button class="primary" id="cloudMissing">↻ Fetch the ${missing.length} missing</button>` : ""}
           <button class="${missing.length && nPhotos ? "" : "primary"}" id="cloudAll">${capFail[v.id] && !nPhotos ? "↻ Retry screenshots" : nPhotos ? "↻ Re-fetch all screenshots" : "📸 Fetch screenshots"}</button>
-          ${cap ? `<button class="quiet" id="captureAll" title="Records this tab: pick it in the share popup">🖥 Sharper${state.thorough ? " 🔍 thorough" : ""} (this computer)</button><button class="quiet" id="captureManual" title="The video plays full screen; you press Space or click to take each photo">🎯 Pick photos myself</button>` : ""}
+          ${cap ? `<button class="quiet" id="captureAll" title="Records this tab: pick it in the share popup">🖥 Sharper${THOROUGH_ON && state.thorough ? " 🔍 thorough" : ""} (this computer)</button><button class="quiet" id="captureManual" title="The video plays full screen; you press Space or click to take each photo">🎯 Pick photos myself</button>` : ""}
           ${nPhotos && !SHARE ? `<button class="quiet" id="delAllPhotos" title="Delete every photo of this video's steps">🗑 Delete all photos</button>` : ""}
         </div>
       </div>
@@ -2148,7 +2148,7 @@ async function captureVideo(vid, { btn = null, only = null } = {}) {
     await makePlayer(v.id, { force: true, clean: true });
     player.mute();
     const order = [...todo].sort((a, b) => (+steps[a].t || 0) - (+steps[b].t || 0)); // time order: the video plays straight through
-    const thorough = !!state.thorough;
+    const thorough = THOROUGH_ON && !!state.thorough; // parked: see THOROUGH_ON in settings.js
     smooth = false;
     player.seekTo(Math.max(0, (+steps[order[0]]?.t || 0) + (thorough ? thoroughOffsets(steps[order[0]])[0] : LOOK[0]) - 1.5), true);
     player.playVideo();

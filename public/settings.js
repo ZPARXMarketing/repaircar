@@ -16,6 +16,9 @@ const AI_JOBS = [
   { key: "parts", label: "Parts & prices", what: "Lists parts and rough price ranges.", kind: "text" },
   { key: "steps", label: "Matching steps across videos", what: "Lines up the same step in different videos (Workbench).", kind: "text" },
 ];
+// 🔍 Thorough photos (PR 43) is parked: Jeremy (2026-12-05) asked to hide it and keep the code for later.
+// true brings back the Settings switch, and app.js only uses state.thorough while this is true.
+const THOROUGH_ON = false;
 const MODE_NAMES = [["cheap", "Cheap"], ["balanced", "Balanced"], ["best", "Best"]];
 
 let MODELS = null; // {modes: {kind: {cheap, balanced, best: {id, name, inp, out}}}, listOk} from GET /api/models
@@ -47,8 +50,8 @@ function renderAiSettings() {
     ${AI_JOBS.map((j) => `<div class="set-job"><b>${esc(j.label)}</b><span class="set-what">${esc(j.what)}</span>
       ${modePills(j, jobMode(j.key))}<span class="set-what">${esc(modeInfo(j.kind, jobMode(j.key)))}</span></div>`).join("")}
     ${nUp ? `<button class="quiet" id="modesReset">Put every job back on Cheap</button>` : ""}
-    <div class="set-job"><b>🔍 Thorough photos</b><span class="set-what">For 🖥 Sharper on a computer. Instead of a few frames per step, it takes one every second over the whole stretch where the step happens (about 35). A cheap AI shortlists the best 5 and the photo AI above picks the one. Slower (the video plays through each stretch) and a few cents more per video.</span>
-      <div class="row mode-pills" role="group" aria-label="Thorough photos"><button class="chip" data-thorough="0" aria-pressed="${!state.thorough}">Off</button><button class="chip" data-thorough="1" aria-pressed="${!!state.thorough}">On</button></div></div>
+    ${THOROUGH_ON ? `<div class="set-job"><b>🔍 Thorough photos</b><span class="set-what">For 🖥 Sharper on a computer. Instead of a few frames per step, it takes one every second over the whole stretch where the step happens (about 35). A cheap AI shortlists the best 5 and the photo AI above picks the one. Slower (the video plays through each stretch) and a few cents more per video.</span>
+      <div class="row mode-pills" role="group" aria-label="Thorough photos"><button class="chip" data-thorough="0" aria-pressed="${!state.thorough}">Off</button><button class="chip" data-thorough="1" aria-pressed="${!!state.thorough}">On</button></div></div>` : ""}
     <h3 class="set-h set-sep">Text &amp; display</h3>`;
   const r = document.getElementById("modesReset");
   if (r) r.onclick = () => { state.modes = {}; save(); renderAiSettings(); fillModePickers(); toast("Every AI job is back on Cheap"); };
