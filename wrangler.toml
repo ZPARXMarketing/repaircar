@@ -35,3 +35,5 @@ PHOTO_MODEL = "google/gemini-3.8-flash"
 #   OPENROUTER_API_KEY  - required
 #   APP_PASSWORD        - recommended, locks the site so nobody else burns your credits
 #   YOUTUBE_API_KEY     - optional fallback if YouTube scraping gets blocked
+#   SUPADATA_API_KEY    - YouTube captions with exact times (supadata.ai), cached in KV as tx:<videoId>
+# Preview builds don't get these: add them under Settings > Variables and secrets > Previews Base.
