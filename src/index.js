@@ -7,6 +7,7 @@
 //   POST /api/ask        -> free-form follow-up question
 //   POST /api/prices     -> estimated price range per part (AI estimate, no live store prices)
 //   POST /api/storyboard -> real frames of a YouTube video at given times (YouTube's storyboard images, no AI)
+//   POST /api/transcript -> a video's captions as numbered lines with exact times (Supadata, cached in KV forever)
 //   POST /api/jobsteps   -> one shared "Job steps" list matched across several videos' steps (Workbench sync)
 //   GET  /api/spend      -> OpenRouter credits spent today / this week / this month (UTC, from the key's usage)
 //   GET  /api/config     -> whether a password is required / sync is on
@@ -100,6 +101,10 @@ async function aiRoute(env, path, body) {
       return jobSteps(env, body);
     case "/api/stepinfo":
       return stepInfo(env, body);
+    case "/api/transcript": {
+      if (!/^[\w-]{11}$/.test(body.videoId || "")) throw new Error("Bad video id");
+      return transcript(env, body.videoId);
+    }
     default:
       return json({ error: "Not found" }, 404);
   }
@@ -901,6 +906,8 @@ One step per part or fastener group (each bolt set, connector, clip, part coming
 
 async function breakdown(env, { videoId, car, problem, length = "", deep = true }) {
   if (!/^[\w-]{11}$/.test(videoId || "")) throw new Error("Bad video id");
+  // Captions come in alongside (read-only for now, doc Phase 1): never slows or breaks the breakdown.
+  const txP = transcript(env, videoId).catch((e) => ({ error: e.message }));
   const meta = await videoMeta(videoId);
   const context = `Vehicle: ${carString(car)}\nRepair: ${problem?.name || problem || ""}`;
 
@@ -968,7 +975,65 @@ async function breakdown(env, { videoId, car, problem, length = "", deep = true 
   // Cut off or patched JSON: the last steps may be missing. Never silent (doc R6).
   const kept = (env._use || []).at(-1); // the call whose answer we kept is always the last one
   const cut = !!(kept && (kept.cut || kept.fixed));
-  return { ...result, source, meta, raw, ...(cut ? { cut: true } : {}) };
+  // For each step, the caption line being spoken at the AI's start (or t): lets us see how far the
+  // AI's times are from the words (doc E3) without changing anything yet.
+  const tx = await txP;
+  let caps = null;
+  if (tx.lines?.length && Array.isArray(result.steps)) {
+    for (const st of result.steps) {
+      const at = st.start ?? st.t;
+      const i = lineAt(tx.lines, at);
+      if (i >= 0) st.cap = { i: i + 1, s: tx.lines[i].s, x: tx.lines[i].x.slice(0, 120) };
+    }
+    caps = { lines: tx.lines.length, lang: tx.lang || "", cached: !!tx.cached };
+  } else caps = { lines: 0, why: tx.error || "no captions" };
+  return { ...result, source, meta, raw, captions: caps, ...(cut ? { cut: true } : {}) };
+}
+
+/* ----------------------------- transcript (captions with exact times) ----------------------------- */
+// YouTube's own captions via Supadata (YouTube blocks caption requests from Cloudflare). Native captions
+// only (1 credit), never AI transcription (2 credits a minute). Fragments are merged into ~sentence lines
+// of up to ~8 s: lines[] = { s: start s, e: end s, x: text }. Cached in KV by video id with no expiry.
+const TX_VER = 1;
+async function transcript(env, videoId) {
+  const key = `tx:${videoId}`;
+  if (env.STORE) {
+    const hit = await env.STORE.get(key, "json").catch(() => null);
+    if (hit?.v === TX_VER) return { ...hit, cached: true };
+  }
+  if (!env.SUPADATA_API_KEY) throw new Error("SUPADATA_API_KEY is not set on the server");
+  const url = `https://api.supadata.ai/v1/transcript?mode=native&url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}`;
+  const res = await fetch(url, { headers: { "x-api-key": env.SUPADATA_API_KEY }, signal: AbortSignal.timeout(30000) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`Supadata ${res.status}: ${data.message || data.error || "no transcript"}`);
+  const parts = Array.isArray(data.content) ? data.content : [];
+  if (!parts.length) throw new Error("This video has no captions");
+  const out = { v: TX_VER, lang: data.lang || "", lines: mergeCaptions(parts) };
+  if (env.STORE) await env.STORE.put(key, JSON.stringify(out)).catch(() => {});
+  return out;
+}
+
+function mergeCaptions(parts) {
+  const lines = [];
+  let cur = null;
+  for (const p of parts) {
+    const x = String(p.text || "").replace(/\s+/g, " ").trim();
+    if (!x) continue;
+    const s = (+p.offset || 0) / 1000, e = s + (+p.duration || 0) / 1000;
+    if (cur && s - cur.s < 8 && !/[.!?]$/.test(cur.x)) { cur.x += " " + x; cur.e = Math.max(cur.e, e); continue; }
+    if (cur) lines.push(cur);
+    cur = { s, e, x };
+  }
+  if (cur) lines.push(cur);
+  return lines.map((l) => ({ s: +l.s.toFixed(1), e: +l.e.toFixed(1), x: l.x }));
+}
+
+// Index of the caption line spoken at second `t` (the last line starting at or before it), or -1.
+function lineAt(lines, t) {
+  if (!Number.isFinite(+t)) return -1;
+  let i = -1;
+  for (let k = 0; k < lines.length && lines[k].s <= +t; k++) i = k;
+  return i;
 }
 
 // "MM:SS" / "H:MM:SS" / seconds -> seconds, or null when there is no usable time.

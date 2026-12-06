@@ -1037,7 +1037,7 @@ function renderBreakdown() {
       const x = state.breakdowns[id].video;
       return `<div class="tab ${id === state.active ? "on" : ""}" data-tab="${id}"><img src="https://i.ytimg.com/vi/${id}/default.jpg" alt=""><span>${isFav(id) ? `<i class="tab-fav">♥ </i>` : ""}${esc(x.title)}</span><b data-close-tab="${id}" title="Remove">✕</b></div>`;
     }).join("")}</div>
-    <div><h3>${esc(v.title)}</h3><div class="muted">${esc(b.overview)} (${esc(b.source)})</div>${stepListWarn(b) ? `<div class="gotcha">⚠️ ${esc(stepListWarn(b))}</div>` : ""}</div>
+    <div><h3>${esc(v.title)}</h3><div class="muted">${esc(b.overview)} (${esc(b.source)}${b.captions?.lines ? ` · 📝 ${b.captions.lines} caption lines` : ""})</div>${stepListWarn(b) ? `<div class="gotcha">⚠️ ${esc(stepListWarn(b))}</div>` : ""}</div>
     ${rateHtml(v.id)}
     <div class="banner">
         <div><b>📸 ${!nPhotos ? "This video has no screenshots yet" : missing.length ? `${missing.length} of ${(b.steps || []).length} steps have no screenshot` : `All ${nPhotos} steps have a screenshot`}</b><br><span class="muted">${nPhotos
