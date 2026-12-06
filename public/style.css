@@ -439,3 +439,4 @@ button.bn-rate { flex: none; font-size: 1em; white-space: nowrap; }
 .man-nav button { min-height: 52px; font-size: 1.05em; font-weight: 600; }
 .man-bar kbd { display: inline-block; padding: 0 5px; border: 1px solid currentColor; border-radius: 4px; font: inherit; font-size: .8em; opacity: .8; }
 .man-btns .snapbtn { background: #fff; color: #000; border-color: #fff; font-weight: 700; }
+.new-vid { color: var(--accent); font-size: .875em; font-weight: 600; }

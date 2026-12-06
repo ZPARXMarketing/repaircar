@@ -7,7 +7,7 @@ const state = JSON.parse(localStorage.getItem("repairState") || "{}");
 const SHARE = new URLSearchParams(location.search).get("share"); // read-only share link mode
 let SYNC = false;
 let SYNC_ON = false; // the server has cloud sync (SYNC = this device is syncing now)
-const PROJECT_FIELDS = ["car", "symptoms", "part", "history", "diagnosis", "problem", "videoSets", "breakdowns", "active", "notes", "parts", "partsSeen", "partsDone", "jobSteps", "bench", "rate", "fav"];
+const PROJECT_FIELDS = ["car", "symptoms", "part", "history", "diagnosis", "problem", "videoSets", "breakdowns", "active", "notes", "parts", "partsSeen", "partsDone", "jobSteps", "bench", "rate", "fav", "skipVids"];
 
 const save = () => {
   if (SHARE) return;
@@ -568,12 +568,16 @@ function videoPrefs() {
     [vid, { ...(x.n.length ? { r: Math.round(x.n.reduce((a, b) => a + b, 0) / x.n.length * 10) / 10 } : {}), ...(x.fav ? { fav: true } : {}) }]));
 }
 
+// Every video id this job already lists or you removed (✕): never suggested again.
+const knownVids = () => [...new Set([...(state.skipVids || []), ...(state.videoSets || []).flatMap((x) => x.videos.map((v) => v.id))])];
+
 async function getVideos(problem, btn, mode = "fix") {
   await busy(btn, "Running several YouTube searches & ranking…", async () => {
-    const data = await api("/api/videos", { car: state.car, problem, mode, prefs: videoPrefs() });
+    // kind (fix/check) is separate from mode, which Settings uses for the AI tier.
+    const data = await api("/api/videos", { car: state.car, problem, kind: mode, prefs: videoPrefs(), exclude: state.skipVids || [] });
     if (mode === "fix") state.problem = problem;
     state.videoSets = (state.videoSets || []).filter((x) => x.problem !== problem.name);
-    state.videoSets.unshift({ problem: problem.name, videos: data.videos, searched: data.searched || [], at: Date.now() });
+    state.videoSets.unshift({ problem: problem.name, kind: mode, hint: problem.search_hint || "", videos: data.videos, searched: data.searched || [], at: Date.now() });
     secOpen["vids:" + problem.name] = true; // newest list opens
     secOpen.videos = true;
     save();
@@ -581,6 +585,34 @@ async function getVideos(problem, btn, mode = "fix") {
     renderAll();
     $("#videos").scrollIntoView({ behavior: "smooth" });
   }, { timer: true, task: `🎥 Finding videos: ${problem.name}` });
+}
+
+// ➕ Find more: new searches (not the ones already run), skipping every video this job has or removed;
+// the new picks go at the end of the list, marked "new".
+async function moreVideos(si, btn) {
+  const set = state.videoSets[si];
+  const problem = (state.diagnosis?.problems || []).find((p) => p.name === set.problem) || { name: set.problem, search_hint: set.hint || "" };
+  await busy(btn, "Searching for more…", async () => {
+    const data = await api("/api/videos", { car: state.car, problem, kind: "more", testing: set.kind === "check" || /^How to check:/.test(set.problem), prefs: videoPrefs(), exclude: knownVids(),
+      have: set.videos.map((v) => ({ id: v.id, title: v.title })), searched: set.searched || [] });
+    const add = (data.videos || []).filter((v) => !set.videos.some((x) => x.id === v.id)).map((v) => ({ ...v, added: Date.now() }));
+    set.videos.push(...add);
+    set.searched = [...(set.searched || []), ...(data.searched || [])];
+    save();
+    renderVideos();
+    toast(add.length ? `➕ Added ${add.length} more video${add.length === 1 ? "" : "s"}` : data.note || "No new videos this time", 5000);
+  }, { timer: true, task: `🎥 More videos: ${set.problem}` });
+}
+
+// ✕ on a video: off this list, and this job won't suggest it again. Its steps (if opened) stay in their own tab.
+function dropVideo(si, i) {
+  const set = state.videoSets[si], v = set?.videos[i];
+  if (!v || !confirm(`Remove “${v.title}” from this list? It won't be suggested again for this job.`)) return;
+  set.videos.splice(i, 1);
+  state.skipVids = [...new Set([...(state.skipVids || []), v.id])].slice(-400);
+  save();
+  renderVideos();
+  toast("Video removed");
 }
 
 // The button on each video. One tap: the AI reads the video's steps. On a computer a second tap
@@ -615,15 +647,16 @@ function renderVideos() {
             <div class="stage"><span class="num">${i + 1}</span>${esc(v.stage)}</div>
             <h3>${esc(v.title)}</h3>
             <div class="muted">${esc(v.channel)} · ${esc(v.length)} · ${esc(v.views)}${rateBadge(v.id) ? ` · <b class="rated">${rateBadge(v.id)}</b>` : ""}</div>
-            ${v.of ? `<div class="found" title="How many of the different searches turned this video up. More = more likely the right one.">🔎 Found in ${v.found} of ${v.of} searches</div>` : ""}
+            ${v.added ? `<span class="new-vid">➕ new</span> ` : ""}${v.of ? `<div class="found" title="How many of the different searches turned this video up. More = more likely the right one.">🔎 Found in ${v.found} of ${v.of} searches</div>` : ""}
             <div class="muted why">${esc(v.why)}</div>
             <div class="row" style="margin-top:var(--space-2)">
               ${videoBtn(v, si, i)}
               <a href="https://www.youtube.com/watch?v=${v.id}" target="_blank" rel="noopener">YouTube ↗</a>
+              ${SHARE ? "" : `<button class="quiet drop-vid" data-dropvid="${si}:${i}" aria-label="Remove this video">✕ Remove</button>`}
             </div>
           </div>
         </div>`).join("")}
-      <div><button class="quiet" data-delset="${si}">Remove this list</button></div>`, si === 0)).join(""));
+      <div class="row">${SHARE ? "" : `<button data-morevids="${si}">➕ Find more videos</button>`}<button class="quiet" data-delset="${si}">Remove this list</button></div>`, si === 0)).join(""));
   el.querySelectorAll("[data-break]").forEach((b) => (b.onclick = () => {
     const [si, i] = b.dataset.break.split(":").map(Number);
     const v = sets[si].videos[i];
@@ -631,6 +664,8 @@ function renderVideos() {
     state.problem = (state.diagnosis?.problems || []).find((p) => p.name === sets[si].problem) || { name: sets[si].problem };
     getBreakdown(v, b);
   }));
+  el.querySelectorAll("[data-morevids]").forEach((b) => (b.onclick = () => moreVideos(+b.dataset.morevids, b)));
+  el.querySelectorAll("[data-dropvid]").forEach((b) => (b.onclick = () => { const [si, i] = b.dataset.dropvid.split(":").map(Number); dropVideo(si, i); }));
   el.querySelectorAll("[data-delset]").forEach((b) => (b.onclick = () => {
     if (!confirm("Remove this video list? (Videos you opened steps for stay.)")) return;
     sets.splice(+b.dataset.delset, 1);
