@@ -1004,7 +1004,17 @@ async function getBreakdown(video, btn) {
     ($(".banner") || $("#breakdown")).scrollIntoView({ behavior: "smooth", block: "center" });
     setTimeout(() => cloudShots(video.id)); // straight on to the screenshots: nothing to tap
     if (/failed|estimates/i.test(data.source || "")) toast("The AI couldn't watch this video, so steps and times are estimates from its description.", 8000);
+    else if (data.cut || data.raw?.dropped) toast(`⚠️ ${stepListWarn(data)}`, 10000);
   }, { timer: true, task: `🤖 Reading steps: ${video.title}`, retry: () => { state.problem = problem; getBreakdown(video, null); } });
+}
+
+// The AI's answer was cut off, or it put steps past the end of the video: the last steps may be missing.
+function stepListWarn(b) {
+  if (!b) return "";
+  const late = b.raw?.dropped || 0;
+  if (b.cut) return "This video's step list may be incomplete: the AI's answer was cut off. Remove the tab and read it again, or add the missing steps.";
+  if (late) return `The AI put ${late} step${late === 1 ? "" : "s"} after the end of the video, so ${late === 1 ? "it was" : "they were"} left out. The last steps may be missing.`;
+  return "";
 }
 
 let player, playerReady = false, playerVid = null;
@@ -1027,7 +1037,7 @@ function renderBreakdown() {
       const x = state.breakdowns[id].video;
       return `<div class="tab ${id === state.active ? "on" : ""}" data-tab="${id}"><img src="https://i.ytimg.com/vi/${id}/default.jpg" alt=""><span>${isFav(id) ? `<i class="tab-fav">♥ </i>` : ""}${esc(x.title)}</span><b data-close-tab="${id}" title="Remove">✕</b></div>`;
     }).join("")}</div>
-    <div><h3>${esc(v.title)}</h3><div class="muted">${esc(b.overview)} (${esc(b.source)})</div></div>
+    <div><h3>${esc(v.title)}</h3><div class="muted">${esc(b.overview)} (${esc(b.source)})</div>${stepListWarn(b) ? `<div class="gotcha">⚠️ ${esc(stepListWarn(b))}</div>` : ""}</div>
     ${rateHtml(v.id)}
     <div class="banner">
         <div><b>📸 ${!nPhotos ? "This video has no screenshots yet" : missing.length ? `${missing.length} of ${(b.steps || []).length} steps have no screenshot` : `All ${nPhotos} steps have a screenshot`}</b><br><span class="muted">${nPhotos
