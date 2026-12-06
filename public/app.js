@@ -1064,7 +1064,7 @@ function renderBreakdown() {
     ${sub("steps", `<b>Steps</b> <span class="muted">· ${(b.steps || []).length} steps, ${nPhotos} photos</span>`, `<div>
     ${(b.steps || []).map((s, i) => `
       <div class="step" id="step-${i}">
-        <div class="shot" data-i="${i}">${shotHtml(v.id, s, i)}</div>
+        <div class="shot" data-i="${i}">${stepShot(v.id, s, i)}</div>
         <div class="step-text">
           ${!SHARE && (stepEditing === `${v.id}:${s.pid ?? i}` || !s.title) ? stepEditHtml(s, i) : `
           <div><span class="ts" data-seek="${s.t}" data-si="${i}">▶ ${fmtTime(s.t)}</span> &nbsp;<b>${i + 1}. ${esc(s.title)}</b>${s.custom ? ` <span class="muted">(yours)</span>` : ""}</div>
@@ -1095,7 +1095,11 @@ function renderBreakdown() {
     if (n.dataset.si != null) snapStep = { vid: v.id, i: +n.dataset.si };
   }));
   el.querySelectorAll("[data-snap]").forEach((n) => (n.onclick = () => snapNow(+n.dataset.snap)));
-  el.querySelectorAll(".shot").forEach((n) => (n.onclick = (e) => openStep(+n.dataset.i, e.target.dataset?.pk)));
+  el.querySelectorAll(".shot").forEach((n) => (n.onclick = (e) => {
+    const x = e.target.closest("[data-del]");
+    if (x) { e.stopPropagation(); return quickDelete(v.id, +n.dataset.i, x.dataset.del || null); }
+    openStep(+n.dataset.i, e.target.dataset?.pk);
+  }));
   el.querySelectorAll("[data-save]").forEach((n) => (n.onclick = () => saveStep(v.id, +n.dataset.save)));
   el.querySelectorAll("[data-dl]").forEach((n) => (n.onclick = () => download(photos[shotKey(v.id, +n.dataset.dl)], `${v.title} - step ${+n.dataset.dl + 1}`)));
   $("#askVideo").onclick = () => askBox($("#askVideoBox"), active().problem, `Watching video "${v.title}". Steps: ${(b.steps || []).map((s) => s.title).join("; ")}`);
@@ -1124,7 +1128,7 @@ function renderBreakdown() {
   // photos made on another device: download them, then just swap the pictures in (keeps the player running)
   fetchMissing(stepsKeys(v.id, b.steps), () => {
     if (state.active !== v.id) return;
-    (b.steps || []).forEach((s, i) => { const n = $(`#step-${i} .shot`); if (n) n.innerHTML = shotHtml(v.id, s, i); });
+    (b.steps || []).forEach((s, i) => { const n = $(`#step-${i} .shot`); if (n) n.innerHTML = stepShot(v.id, s, i); });
   });
 }
 
@@ -1165,13 +1169,16 @@ function boxHtml(box) {
 }
 
 // A step's photo. With extra photos (📸 Snap frame) and no img given: a strip you scroll left/right.
-function shotHtml(vid, s, i, img) {
+// del: each photo gets a ✕ (top right) that deletes it at once (↶ Undo brings it back).
+const stepShot = (vid, s, i) => shotHtml(vid, s, i, undefined, { del: !SHARE });
+function shotHtml(vid, s, i, img, { del = false } = {}) {
   const own = img === undefined;
   if (own) img = photos[keyOf(vid, s, i)];
-  const main = img ? `<img src="${img}" alt="" />${boxHtml(s.box)}${s.unsure ? `<span class="unsure" title="The AI wasn't sure this shows the part. ↻ Retake tries again.">may be unclear</span>` : ""}` : "";
+  const x_ = (pk) => del && own ? `<button class="ph-del" data-del="${pk}" aria-label="Delete this photo" title="Delete this photo">✕</button>` : "";
+  const main = img ? `<img src="${img}" alt="" />${boxHtml(s.box)}${s.unsure ? `<span class="unsure" title="The AI wasn't sure this shows the part. ↻ Retake tries again.">may be unclear</span>` : ""}${x_("")}` : "";
   const all = own ? orderedPhotos(vid, s, i) : [];
   if (all.length > 1 || (all.length === 1 && !all[0].main)) {
-    return `<div class="shot-strip">${all.map((x) => x.main ? `<div class="ss-item">${main}</div>` : `<div class="ss-item"><img src="${photos[x.key]}" alt="" data-pk="${x.key}" /></div>`).join("")}</div><span class="ss-count">📷 ${all.length} · swipe ↔</span>`;
+    return `<div class="shot-strip">${all.map((x) => x.main ? `<div class="ss-item">${main}</div>` : `<div class="ss-item"><img src="${photos[x.key]}" alt="" data-pk="${x.key}" />${x_(x.key)}</div>`).join("")}</div><span class="ss-count">📷 ${all.length} · swipe ↔</span>`;
   }
   if (img) return main;
   const desktop = !/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
@@ -1408,7 +1415,7 @@ function movePhoto(vid, i, key, d) {
   set(all[p], tq); set(all[q], tp);
   save();
   const sh = $(`#step-${i} .shot`);
-  if (sh && state.active === vid) sh.innerHTML = shotHtml(vid, s, i);
+  if (sh && state.active === vid) sh.innerHTML = stepShot(vid, s, i);
   if (view === "bench") renderBench();
 }
 
@@ -1446,6 +1453,17 @@ async function removePhoto(vid, i, pk, { keepOpen = false } = {}) {
   if (!keepOpen) { $("#lightbox").classList.add("hidden"); $("#lightbox").innerHTML = ""; }
   renderAll();
   toast("🗑 Photo removed – ↶ Undo brings it back");
+}
+
+// ✕ on a step photo: delete it right away and keep the strip on the same spot (the next photo slides in).
+async function quickDelete(vid, i, pk) {
+  const strip = $(`#step-${i} .shot-strip`), at = strip ? Math.round(strip.scrollLeft / (strip.clientWidth || 1)) : 0;
+  const top = $(`#step-${i}`)?.getBoundingClientRect().top;
+  await removePhoto(vid, i, pk, { keepOpen: true });
+  const step = $(`#step-${i}`);
+  if (step && top != null) scrollBy(0, step.getBoundingClientRect().top - top); // the step stays put under your finger
+  const now = $(`#step-${i} .shot-strip`);
+  if (now) now.scrollLeft = Math.min(at, now.children.length - 1) * now.clientWidth;
 }
 
 function download(dataUrl, name) {
@@ -2690,7 +2708,7 @@ async function snapNow(i = null, { vid = null, el = null, asNew = false } = {}) 
     if (view === "bench") renderBench();
     else {
       const sh = $(`#step-${idx} .shot`);
-      if (sh && state.active === v.id) sh.innerHTML = shotHtml(v.id, s, idx); else renderBreakdown();
+      if (sh && state.active === v.id) sh.innerHTML = stepShot(v.id, s, idx); else renderBreakdown();
     }
     scrollTo(0, y);
     toast(`📸 ${n > 1 ? `Step ${idx + 1} has ${n} photos` : `Saved to step ${idx + 1}`}: ${s.title}`, 4000);
