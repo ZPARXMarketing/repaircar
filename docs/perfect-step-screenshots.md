@@ -1,266 +1,363 @@
 # Perfect step screenshots: working doc
 
-> **Status:** working doc, v0.1 (Opus draft, 2026-12-05). Jeremy continues it with Fable.
-> **Goal:** for every repair video, the app finds the right steps and the right photo for each step, every time, with no manual work, at the lowest token cost.
-> **How to use this doc:** Sections 1–3 are facts about the repo today. Sections 4–7 are reasoning and proposals. Section 8 is the experiment queue. Add findings under **Log** at the bottom, newest first. Mark anything unverified as *(unverified)*.
+> **Status:** v0.2 (Fable pass, 2026-12-06). v0.1 was the Opus draft (2026-12-05).
+> **Goal:** for every repair video, the app finds the right steps and the right photo for each step, every time, with no manual work, on a really inexpensive model.
+> **How to read it:** section 0 is the whole answer on one screen. Sections 1–2 are facts about the repo today. Sections 3–6 are the reasoning. Section 7 is the pipeline to build. Section 8 is the build plan. Anything not yet measured is marked *(unverified)*. Add findings to the **Log** at the bottom, newest first.
 
 ---
 
-## 0. TL;DR
+## 0. The answer on one screen
 
-1. **Most "bad screenshot" failures are not picking failures. They are step-list and timing failures.** A perfect picker still gives a wrong photo if the step is missing, merged (the "last 4 steps bunched into one" bug), or placed at the wrong time. So the fix starts upstream.
-2. **Split the job into separate tasks** (section 3) and give each one the cheapest method that works, instead of one big "watch the video and do everything" call.
-3. **Proposed pipeline (section 6, "L3"):** timestamped transcript once per video, then a cheap *text* model cuts the steps from the transcript, then free in-browser scoring picks about 9 frames per step, then **one** cheap vision call per step looks at a **contact sheet** (frames tiled into one image) and picks the thumbnail. Escalate to a stronger model only when the cheap one says it isn't sure.
-4. **Biggest cheap win found while writing this:** on Gemini 3+, an image costs a fixed number of tokens set by `media_resolution`, **not by its pixel size**. The default is 1,120 tokens per image. So 🔍 Thorough's 35 small 384 px frames likely cost about 39,000 tokens per step, not the "third of a cent" the code comment says. Tiling frames into a contact sheet, or sending `media_resolution: low`, cuts that by 4–12x. *(Needs checking against real `usage` numbers; see E1.)*
-5. **We already collect ground truth.** Every time Jeremy syncs a step's start in the snap screen (PR 42/44), that is a labelled answer. But the code overwrites the AI's original guess, so we can't measure the error. Keep the AI's guess (E0) and we get an eval set for free.
+**The idea that changes the most:** today the model is asked to *write down times* (`start`, `t`) from memory of a 20-minute video. That is the one thing video models are bad at, and everything downstream trusts it. The fix is not a smarter model. It is to **never ask a model for a time again**. The model only ever answers with a *number that points at something we already timed*: a caption line number, or a numbered frame on a sheet. Then a wrong time is not "less likely". It cannot happen.
+
+**The recommended pipeline (section 7):**
+
+1. **Get YouTube's own captions** with their exact times, from a transcript service. About $0.001–0.005 a video, or free at Jeremy's volume. Cached forever.
+2. **A cheap text model cuts the captions into steps** by answering "lines 41–58 are the step *Remove the caliper bolts*". Code turns line numbers into exact start and end times.
+3. **Code checks the cut** (free): every caption line must belong to a step or be marked as chatter, no gaps, no step too long. A failed check re-asks about just that stretch. This is what makes "the last 4 steps bunched into one" visible and fixable instead of silent.
+4. **Per step, one small vision call looks at one numbered sheet of frames** from that step's own stretch of video and names the best 3–5. Best becomes the thumbnail, the rest become the step's extra views. (This is Jeremy's "3–5 primary, then pick the thumbnail".)
+5. **On a computer only:** 🖥 Sharper re-grabs those 3–5 moments in full size and one more small call picks the final thumbnail and draws the box.
+6. **Only unsure steps go further:** stronger model, then a "tap the best of 9" sheet for Jeremy. Every tap is saved as a correct answer for testing.
+
+**What it should cost** *(estimate, 20-minute video, 18 steps, list prices checked 2026-12-06)*: about **4 cents** on any device, about **7 cents** with Sharper. Today's pipeline is about **18–19 cents** by the same arithmetic. The saving is almost all from step 1: we stop paying a model to watch the whole video (about 114,000 tokens) just to learn what was said.
+
+**Do first (section 8, Phase 0):** five small changes that cost nothing to run, stop the silent failures, and tell us which root cause of the bunched steps is the real one.
 
 ---
 
-## 1. How it works today (repo state at `4e165f7`, PRs 39–45)
+## 1. How it works today (repo at `4e165f7`, PRs 39–45)
 
-### 1.1 Reading the steps: `POST /api/breakdown` (`src/index.js`, `breakdown()`)
+### 1.1 Reading the steps: `POST /api/breakdown` (`src/index.js`)
 
-- **One call does everything.** `videoLlm()` sends the YouTube URL to `VIDEO_MODEL` (`google/gemini-3.8-flash`, reasoning effort `low`, `max_output_tokens: 8000`) through OpenRouter's Responses API, with `STEPS_SCHEMA`.
-- The model returns per step: `start` (narrator begins the step), `t` (clearest moment), `title`, `detail`, `look_at`, `box`, `warning`, plus tools/parts/specs.
-- The prompt asks for **8–25 steps**. `MAX_STEPS = 60` per video elsewhere.
-- **Post-processing:** steps with `t >= duration - 3` are **dropped**. `start` is kept only if `start <= t` and `t - start <= 60`, otherwise `null`. Steps are sorted by `t`.
-- **Fallback** if the video model fails: a text model (`MODEL`, DeepSeek flash) guesses from title, chapters and description. Timestamps are estimates.
-- **No transcript.** PR 40 notes that a direct YouTube transcript fetch isn't viable from Cloudflare (YouTube bot checks). The video model hears the audio itself, but we never get the words back as data.
+- One call does everything. `videoLlm()` sends the YouTube link to `VIDEO_MODEL` (`google/gemini-3.8-flash`, reasoning `low`, `max_output_tokens: 8000`) with `STEPS_SCHEMA`.
+- Per step the model returns `start`, `t`, `title`, `detail`, `look_at`, `box`, `warning`. Times are asked for as **integer seconds**.
+- The prompt says **"Make 8-25 steps"**.
+- After the call: steps with `t >= length - 3` are dropped; `start` is kept only if `start <= t` and `t - start <= 60`; steps are sorted by `t`.
+- If the answer is cut off, `parseJson()` → `closeTruncated()` quietly keeps whatever steps arrived whole. Nothing records that it happened.
+- Fallback when the video model fails: a text model guesses from title, chapters and description.
+- No transcript is fetched. YouTube refuses caption and storyboard-list requests from Cloudflare much of the time (PRs 23, 40).
 
-### 1.2 Getting frames: three sources
+### 1.2 Getting frames
 
-| Source | Where | Size | Used by |
-|---|---|---|---|
-| **YouTube storyboard** (`/api/storyboard`) | Server pulls sprite sheets, browser cuts frames | ≤ 320 px wide (PR 36/37: this caps photo quality, not the model) | Default "📸 Fetch screenshots" on any device (`cloudShots`) |
-| **3 auto thumbnails** (`thumbFrames`) | Fallback when YouTube refuses the storyboard from Cloudflare | 480 or 1280 px, but only at ~¼, ½, ¾ of the video | Marked "may be unclear" |
-| **Tab capture** (`getDisplayMedia`) | Browser records its own tab, player full screen | Up to 1920 px | 🖥 Sharper (`captureVideo`) and 🎯 Pick photos myself (`manualCapture`) — computer only |
-
-Storyboard: 5 candidates per step (`mid-2 … mid+2` storyboard cells around `t`).
+| Source | Size | Where |
+|---|---|---|
+| YouTube storyboard (`/api/storyboard`) | usually 160×90 per cell, the biggest level YouTube offers | any device. The server already sends whole sprite sheets to the browser, which cuts cells out |
+| 3 auto thumbnails | 480 or 1280 px, only at about ¼, ½, ¾ of the video | fallback when YouTube refuses the storyboard list |
+| Tab capture | up to 1920 px | 🖥 Sharper and 🎯 Pick photos myself, computer only |
 
 ### 1.3 Picking the frame
 
-- **🖥 Sharper (default mode):** `burst()` grabs a frame every 0.75 s from `t-3` to `t+3` (`LOOK`, 9 frames). Each frame gets a free local score: **sharpness** (variance of Laplacian) and **motion** (pixel difference over 120 ms). `bestShots()` keeps 4: best before, two best at, best after. Then `/api/pickframe` (`PHOTO_MODEL`, Gemini Flash) picks 1 of 4 and draws a box, or answers 0 ("none show it").
-- **🔍 Thorough (PR 43, parked by PR 44, `THOROUGH_ON = false`):** 1 frame/s from `start-2` (or `t-15`) to at least `t+10`, max 40. `/api/shortlist` (cheap `PHOTO_MODEL`, 384 px frames) picks 5, then `/api/pickframe` picks 1.
-- **Storyboard:** the 5 cells go straight to `/api/pickframe`.
-- `RUN_ON = 30`: steps are taken in time order and the video plays on to the next one if it's < 30 s ahead (no seek flash).
+- **Storyboard:** 5 cells centred on `t` (`mid-2 … mid+2`) go to `/api/pickframe` as 5 separate images. The cell spacing depends on video length, so the search covers a few seconds either side of `t` on a short video and far more on a long one.
+- **🖥 Sharper:** 9 frames from `t-3` to `t+3`, scored locally for sharpness and stillness, best 4 go to `/api/pickframe` as 4 separate images.
+- **🔍 Thorough** (parked, `THOROUGH_ON = false`): 1 frame a second around the step, up to 48 separate small images to `/api/shortlist`, then `/api/pickframe`.
+- All three search **around a point** (`t`). None knows where the step ends.
 
-### 1.4 The human fallback (PRs 38–45)
+### 1.4 The human fallback
 
-🎯 Pick photos myself (`manualCapture`) is a full-screen snap screen:
-- Guided jumps land at `start` (or `t - lead`, where `lead` is learned per video from rewinds, PR 40).
-- The **first photo of a step sets `start` + `sync`** and shifts later unsynced steps by the same delta (PR 42/44).
-- N / X make new steps from photos, ✂ splits a step with 2+ photos, `/api/namestep` names them from the frame (PR 45).
+🎯 Pick photos myself. The first photo of a step sets its `start` and shifts later unsynced steps by the same amount (`setStart()` in `public/app.js`). The code comment there says why: "the AI's times usually drift by about the same amount for a stretch of the video".
 
-This exists because the automatic times are too far off (Jeremy, PR 42). The goal of this doc is to make it rarely needed.
+### 1.5 Known failures
 
-### 1.5 Known failures (from Jeremy and the PR history)
-
-| # | Failure | Where it comes from |
+| # | Failure | Class |
 |---|---|---|
-| F1 | **Wrong steps to begin with** | `breakdown` segmentation |
-| F2 | **Last ~4 steps bunched into the final step** | `breakdown` segmentation (see 5.1) |
-| F3 | Step times run late / are off by many seconds | `breakdown` timing; `t` is "clearest moment", often after the action |
-| F4 | Frame shows the wrong part or a hand over it | frame picking, small candidate window |
-| F5 | Photos small / blurry | storyboard ≤ 320 px |
-| F6 | No frames at all, thumbnails only | YouTube refusing Cloudflare |
-| F7 | Player overlay (⏸, title bar) in the frame | tab capture; handled by shield + `ui` flag |
-
-F1–F3 are upstream of picking. **If the step is wrong, no picker can save it.**
+| F1 | Wrong steps to begin with | step list |
+| F2 | Last ~4 steps bunched into the final step | step list |
+| F3 | Step times late or off by many seconds | timing |
+| F4 | Frame shows the wrong part, or a hand over it | picking |
+| F5 | Photos small or blurry | frame source |
+| F6 | No frames, thumbnails only | frame source |
+| F7 | Player overlay in the frame | capture |
 
 ---
 
-## 2. What "perfect" means (so we can measure it)
+## 2. What "perfect" means
 
-A step's thumbnail is perfect when:
-1. **Right step:** the step exists, isn't merged with another, isn't a duplicate.
-2. **Right moment:** the frame is inside that step's stretch of video.
-3. **Right subject:** the part in `look_at` is in frame, unobstructed.
-4. **Clean:** in focus, still, no overlay, no talking head, no transition.
-5. **Most useful:** of the frames that pass 1–4, the one a mechanic would pause on (closest, clearest orientation).
+A step's thumbnail is perfect when all five hold:
 
-1–2 are **segmentation and timing**. 3–5 are **picking**. Metrics (section 7) follow this split.
+1. **Right step:** it exists, isn't merged with another, isn't a duplicate.
+2. **Right moment:** the frame comes from inside that step's stretch of video.
+3. **Right subject:** the part named in `look_at` is in frame and not hidden.
+4. **Clean:** sharp, still, no overlay, no talking head.
+5. **Most useful:** of the frames that pass 1–4, the one a mechanic would pause on.
 
----
-
-## 3. Every task a video needs (cost and optimise each separately)
-
-| # | Task | Input → output | Today | Cheapest method that could work | Notes |
-|---|---|---|---|---|---|
-| T1 | **Metadata** | video id → length, title, chapters, description | `videoMeta()` scrape, free | same | Chapters are free, high-quality step hints when present |
-| T2 | **Transcript** | video → timestamped words/sentences | none | Gemini audio transcript, once per video, cached in KV (see 4.2) | The base for T3–T4 |
-| T3 | **Segment into steps** | transcript (+ chapters) → ordered list of actions | inside the one video call | cheap **text** model over the transcript | Text reasoning is cheap and re-runnable without re-watching |
-| T4 | **Time each step** | steps + transcript → `start`, `end`, best-moment `t` | inside the video call; `end` not asked for | from transcript sentence timestamps; `end` = next step's `start` | Gives each step a **window**, not a point |
-| T5 | **Write step text** | steps + transcript → title, detail, look_at, warning, tools, parts, specs | inside the video call | same text call as T3 | `look_at` drives T8–T9, so it must name a visible thing |
-| T6 | **Get frames** | windows → raw frames | storyboard / thumbnails / tab capture | unchanged; storyboard everywhere, tab capture for sharp | Source quality caps everything (F5) |
-| T7 | **Local pre-filter** | frames → scored, deduped frames | sharpness + motion, blank check | add scene-cut, near-duplicate hash, talking-head/overlay heuristics, optional in-browser image-text model | Zero tokens |
-| T8 | **Shortlist** | ~10–40 frames → 3–5 | Thorough only (parked): 1 vision call, frames as separate images | local scoring alone, or one **contact-sheet** call | Section 4.3 |
-| T9 | **Pick thumbnail + box** | 3–5 frames → 1 frame (+ box) or 0 | `/api/pickframe`, Gemini Flash | contact sheet, low media resolution, cheapest vision model | |
-| T10 | **Confidence / QA** | pick → keep / mark unsure / escalate | `unsure` flag, `ui` flag | ask for a confidence; escalate only low ones (cascade) | |
-| T11 | **Name new steps** | user photo → title/detail | `/api/namestep` | could use the transcript at that time instead of an image call | Text-only = cheaper |
-| T12 | **Learn from corrections** | user syncs/redos → better future runs | `lead` per video (local) | store AI vs user times; per-channel offset; eval set | Section 7 |
-| T13 | Cross-video step matching | several videos' steps → job steps | `/api/jobsteps` | out of scope here | Benefits from cleaner T3 |
+1–2 are decided before any picking starts. v0.1's main finding stands: **most bad photos are step-list and timing failures, not picking failures.**
 
 ---
 
-## 4. The steelman: what would a no-errors-possible system do?
+## 3. Working backwards from the system that cannot be wrong
 
-Assume money is no object. Build the system that **cannot** give a wrong thumbnail.
+### 3.1 The no-budget oracle
 
-### 4.1 The oracle (level L0)
+Give a frontier model the full video file and a human-grade transcript. Have three of them write the step list independently, a judge settle disagreements, score every frame of every step, three judges vote on the top ten, and a human check anything disputed.
 
-1. Get the full-quality video file (1080p, every frame) and a human-grade transcript with word timestamps.
-2. A frontier model (Opus / Gemini Pro, max reasoning) reads the whole transcript and watches the whole video at high resolution. It writes the step list with `start`/`end` per step.
-3. **Three independent models** do step 2 separately. Disagreements go to a judge model that rewatches the disputed stretch.
-4. For every step, every frame in `[start, end]` (30 fps → thousands) is scored by the frontier model against `look_at`.
-5. Top 10 go to three judges; majority wins; the winner is checked once more: "does this frame show `look_at`? yes/no + box".
-6. Anything with disagreement goes to a human.
+### 3.2 Why the oracle is right (and what is actually doing the work)
 
-**Why is L0 error-free?** Not because of step 4's thousands of frames. It's because of:
-- **(a) It has the words** (transcript): it knows *what* the step is and *when* the narrator talks about it.
-- **(b) It has a window per step** (`start`–`end`), not a point. The right frame is somewhere in the window by construction.
-- **(c) It sees enough of the window** to not miss the moment.
-- **(d) It checks its work** (consensus + verification), and knows when it doesn't know.
-- **(e) Good source frames** (high-res).
+Strip the oracle down and ask, for each part, "does this remove a *kind* of error, or just make one rarer?"
 
-So the question becomes: **what is the cheapest way to keep (a)–(e)?** Each level below drops cost and checks which property it loses.
+| What the oracle has | What it really buys | Can cheap code or a cheap model keep it? |
+|---|---|---|
+| The exact words with exact times | Knows what each step is and when it is said | **Yes, for free.** YouTube already made this: the captions |
+| A start *and end* for each step | The right frame is inside the stretch by construction | **Yes.** End of a step = start of the next |
+| Sees every frame in the stretch | Cannot miss the moment | **Mostly.** A numbered sheet shows the whole stretch in one image |
+| Three models + judge | Catches a missed or merged step | **Yes, by code.** "Every caption line must be accounted for" catches the same thing with no model at all |
+| Verification pass + human | Knows when it doesn't know | **Yes.** "None of these" as an allowed answer, then escalate only those |
+| Frontier model's judgement | Tells the 14 mm bolt from the 17 mm one | **Partly.** This is the only place model quality still matters, and it is one small image per step |
+| Full-resolution video | Sharp photo | **Only on a computer** (tab capture). On iPad the storyboard is the ceiling |
 
-### 4.2 Getting (a), the words, cheaply
+The pattern: the oracle's safety comes from **structure**, not from intelligence. Most of that structure can be enforced by code that costs nothing. So the design rule is:
 
-Options for T2, cheapest first:
+> **Make each kind of error impossible by construction where we can. Spend model tokens only on the judgement that is left.**
 
-| Option | Works from Cloudflare? | Cost | Verdict |
+### 3.3 The seven rules that follow
+
+| Rule | Kills | How |
+|---|---|---|
+| **R1. Models never output a time.** They output a caption line number or a frame number | F3, most of F2 | Times come from YouTube's caption data and from frame positions we computed |
+| **R2. Every step has a stretch** (`start` to `end`), and the stretches cover the video end to end | F2, "right moment" | Step list is produced as a labelling of caption lines, not free writing |
+| **R3. Code checks coverage** before anything is shown | F1, F2 | Gaps, overlaps, over-long steps, a long unlabelled tail all fail the check and trigger a re-ask of that stretch only |
+| **R4. No step-count limit.** A granularity rule instead ("one part or fastener group per step") | F2 | Removes "Make 8-25 steps" |
+| **R5. Frames are picked from inside the step's stretch**, by number | F4 | A frame from the wrong step can't be offered |
+| **R6. Fail loud.** A cut-off answer, a repaired answer, a fallback: all recorded on the result | silent F1/F2 | Today `closeTruncated()` hides a cut-off list |
+| **R7. Keep the evidence.** The AI's first guess, Jeremy's correction, tokens per call | lets us measure | Section 6 |
+
+---
+
+## 4. F2: why the last steps bunch into one
+
+Not yet proven. Live data wasn't reachable from this pass, so these are ranked from the code, each with a check that costs nothing.
+
+| Rank | Suspect | Why it fits | Zero-cost check |
 |---|---|---|---|
-| YouTube captions (timedtext / innertube) | No: same bot block as the storyboard spec (PR 23, 40) | free | Try from the **browser** too? Likely CORS-blocked *(unverified)* |
-| Chapters + description | Yes | free | Already the fallback. Good hints, not a transcript |
-| **Gemini transcribes the YouTube URL** | Yes (already how `breakdown` works) | input ≈ video+audio tokens once; output ≈ transcript length | **Recommended.** One call per video, cache forever in KV |
-| Third-party transcript API | Yes | paid per call, needs another key | Backup if Gemini transcripts are poor |
+| 1 | **"Make 8-25 steps."** The model counts as it writes. A video with 29 real steps gets 24 detailed ones, then one "finish up" step for everything left | Explains "the last 4 in the very last one" exactly, and only hits long, detailed videos | **Does a bunched video have exactly 25 steps?** Jeremy can see this at a glance |
+| 2 | **The video itself.** "Installation is the reverse of removal" over a fast montage | Real and common. No reading of the video fixes it, because the steps were never shown | Read the last minute of narration of a bunched video |
+| 3 | **Cut-off answer.** Reasoning tokens share the 8,000 output limit. If the JSON is cut, `closeTruncated()` drops the unfinished steps silently, and in the app everything after the last listed step looks like part of it | A 25-step answer is about 4,000 tokens, so this needs heavy reasoning or many steps. Possible, not the favourite | Log `status` / `incomplete_details` and `usage` from the Responses API (Phase 0) |
+| 4 | **Times written as minutes+seconds digits.** Google's docs say Gemini works in `MM:SS`. We ask for integer seconds. If the model ever writes `1234` meaning 12:34, late steps land past the end of the video and the `t >= length - 3` filter deletes them | Would also explain F3 "runs late, by a growing amount" | In saved steps, look at `t % 100`. If it is never 60–99 across a video's steps, that's the tell |
+| 5 | **Drift on long videos.** One pass, low reasoning, 20+ minutes | General, hard to prove | Falls out of 1–4 |
 
-Tokens (Gemini 3 docs: video frame 70 tokens at default, audio 25 tokens/s; sampling ≈ 1 fps *(unverified for OpenRouter's YouTube path)*):
-- 20-min video: ~1,200 frames × 70 + 1,200 s × 25 ≈ **114k input tokens**.
-- Gemini 3.8 Flash ($0.75 / M in, $3.75 / M out, OpenRouter 2026-12-05): ≈ **$0.09 in** + ~4k-token transcript ≈ **$0.015 out**.
-- Gemini 3.5 Flash-Lite ($0.30 / $2.50): ≈ **$0.034 in + $0.010 out**.
-- If OpenRouter passes a lower video fps (Gemini `videoMetadata.fps`) the frame part drops toward zero and audio dominates (30k tokens). *(unverified: E2)*
+Whichever it is, R1–R4 and R6 remove all five: no count limit, no model-written times, coverage checked, cut-offs reported.
 
-Today's `breakdown` already pays that input cost. So **asking the same call to also return a timestamped transcript costs only the extra output tokens.** That is the cheapest first step (E3).
-
-### 4.3 Getting (c), seeing enough frames, cheaply: contact sheets
-
-Per Gemini 3 media-resolution docs, **each image costs a fixed token count by `media_resolution`** (low 280, medium 560, high/default 1,120), not by its pixels.
-
-| Way to show a model 35 frames for one step | Tokens | $ per step (3.8 Flash in) | × 15 steps |
-|---|---|---|---|
-| 35 separate images, default res (Thorough today, if docs hold) | 39,200 | $0.029 | $0.44 |
-| 35 separate images, `low` | 9,800 | $0.0074 | $0.11 |
-| **3 contact sheets** (4×3 grid of numbered frames each), default res | 3,360 | $0.0025 | $0.038 |
-| 1 contact sheet of the 9 locally best frames (3×3), default res | 1,120 | $0.00084 | $0.013 |
-| 4 separate frames to `/api/pickframe`, default res (today) | 4,480 | $0.0034 | $0.050 |
-
-A contact sheet trades per-frame resolution for count. For a 1536×864 sheet in a 3×3 grid each cell is 512×288, which is bigger than a storyboard frame (≤320). For "is this the right part and is it clear", that is enough. The full-size frame is kept locally; only its **number** comes back.
-
-### 4.4 Getting (d), self-checking, cheaply: cascade, not consensus
-
-Instead of 3 judges on every step:
-1. Cheap model picks and gives `confidence` (high/med/low) and a reason.
-2. Only `low` (or `best: 0`) goes to the stronger photo mode.
-3. Only a second failure gets marked `unsure` for the user (today's ↻ Retake / 🎯 Redo myself).
-
-If ~80% of steps pass at step 1 *(guess, measure in E6)*, the expensive model runs on ~20%.
+**Policy for suspect 2 (needs Jeremy's yes):** when the video only says "reverse of removal", make **one** step "Reassemble in reverse order" whose detail is the removal steps listed backwards, each linking to its removal photo. Don't invent photo steps the video never shows.
 
 ---
 
-## 5. Upstream fixes (segmentation and timing)
+## 5. Every task a video needs, and the cheapest thing that does it
 
-### 5.1 F2: why the last steps bunch into one (hypotheses, untested)
-
-1. **The video's own narration does it:** "installation is the reverse of removal" + a fast montage. The model makes one "Reinstall everything" step. A transcript makes this visible; the fix is to split reassembly into the reverse of the removal steps (or one step per bolt/part mentioned).
-2. **Long-video attention drift:** one call, low reasoning, ~8–25 steps across 20+ min. Late steps get compressed. Splitting segmentation over a transcript (text) and capping step length helps.
-3. **Our own filters:** steps at `t >= duration - 3` are dropped and `start` is nulled if `t - start > 60`. If the model put several late steps near the end, they vanish or lose their start. Check what the raw model output was (E4).
-4. **The 8–25 step range** nudges long videos toward merging.
-
-**Guards that cost nothing:**
-- Coverage check: steps should span the video's working part. A long gap at the end (or one step > N seconds) → flag or re-segment just that stretch.
-- Max step length: any step longer than X s with several action verbs in its transcript gets split.
-
-### 5.2 F1/F3: transcript-first segmentation (Jeremy's idea)
-
-1. T2: transcript with sentence timestamps (cached).
-2. T3+T4+T5 in **one text call** (DeepSeek flash or similar): "cut this transcript into steps; each step = an action on a part; give the sentence index where it starts and ends; title/detail/look_at".
-3. `start` = first sentence's timestamp. `end` = next step's `start`. `t` is no longer guessed; it's picked later by T8/T9 inside the window.
-4. Optional: one cheap vision pass to correct `start` when the narration leads/lags the hands (common: narrator says it, then does it).
-
-Why better: segmentation becomes **text**, which cheap models do well; it's **re-runnable** (change the prompt, rerun for fractions of a cent, no re-watch); and steps get **windows** (property b).
+| # | Task | Today | Cheapest method that keeps the rules | Tokens |
+|---|---|---|---|---|
+| T1 | Metadata, chapters | `videoMeta()` scrape | same. Creator chapters become fixed step boundaries: a human timed them | 0 |
+| T2 | Transcript with times | none | transcript service returning YouTube's captions (`text`, `offset`, `duration` per line); KV cache `tx:<videoId>`, no expiry | 0 |
+| T3 | Cut into steps | inside the video call | text model labels caption line ranges (section 7.2) | ~7k in, ~2.5k out, text |
+| T4 | Time each step | model writes seconds | code: `start` = first line's offset, `end` = next step's `start` | 0 |
+| T5 | Step text (`title`, `detail`, `look_at`, `warning`, tools, parts, specs) | inside the video call | same text call as T3 | in T3 |
+| T6 | Check the cut | none | code (section 7.3) | 0, plus small re-asks |
+| T7 | Get frames | storyboard / thumbnails / capture | same sources, but **every cell inside the step's stretch**, not 5 around a point | 0 |
+| T8 | Local pre-filter | sharpness, stillness, blank | same, plus drop near-identical cells | 0 |
+| T9 | Shortlist 3–5 | Thorough only (parked) | one numbered sheet per step, cheap vision model | ~1.6k in per step |
+| T10 | Thumbnail + box | `/api/pickframe`, 4–5 separate images | any device: best of T9. Computer: one 2×2 sheet of the full-size re-grabs | ~1.6k in per step |
+| T11 | Unsure → escalate | `unsure` flag | "none of these" is a valid answer → stronger mode → "tap the best of 9" | rare |
+| T12 | Name a step Jeremy adds | image call | read the caption lines at that time (text) | tiny |
+| T13 | Learn from corrections | `lead` per video | section 6 | 0 |
 
 ---
 
-## 6. The ladder: from L0 down to the cheapest that still works
+## 6. Measuring it
 
-Per-video cost estimates assume a 20-min video, 15 steps, Gemini 3.8 Flash prices above. Text-model costs not priced here (check the live price).
+**Ground truth we already collect:** every first-photo sync is a true `start`. Every ↻ Retake, 🎯 Redo, ✂ Split and N-new-step is a correction.
 
-| Level | Transcript (T2) | Steps (T3–T5) | Frames (T6–T8) | Pick (T9–T10) | Keeps | Rough model cost |
-|---|---|---|---|---|---|---|
-| **L0 oracle** | human-grade | 3 frontier models + judge | every frame, frontier scored | 3 judges + verify + human | a b c d e | dollars per video |
-| **L1** | Gemini Pro | Gemini Pro watches + transcript | 1 fps per window, all to Pro | Pro picks | a b c (d) | tens of cents |
-| **L2** | Gemini Flash (same call as today) | text model on transcript | 1 fps per window → contact sheets → cheap shortlist 5 | Flash picks 1 of 5 | a b c (d) | ≈ today + ~$0.04 |
-| **L3 (proposed)** | Gemini Flash / Flash-Lite, cached | text model on transcript | local scoring picks 9 per window | **one** 3×3 contact sheet per step, cheap model, cascade on low confidence | a b c d (e on Sharper) | ≈ $0.10 read + ~$0.015 pick |
-| **L4** | same | same | local scoring only | no vision call; best local score in window | a b (c) | ≈ $0.10 read only |
-| **L5** | none (chapters/description) | text model guesses | local | none | nothing reliable | ~free, bad |
+**What's lost today:** `setStart()` overwrites `start` and `t` and shifts later steps, so the AI's original guess is gone.
 
-The read (~$0.09–0.10 at default video settings) dominates. Picking at L3 is ~15% of the total. So:
-- **The next saving after L3 is in the read**, not the pick: lower fps for the transcript pass (E2) or Flash-Lite (E5).
-- **L4 is the floor test:** if local scoring inside a good window is "good enough" most of the time, vision is only needed for the cascade.
+**Fix (Phase 0):** when a breakdown arrives, save `ai: { start, t }` on each step and never edit it. Save `usage` (tokens, cost) per call, tagged with the task number.
 
----
+| Metric | Meaning | Target |
+|---|---|---|
+| Step recall | steps Jeremy had to add (N, X, ✂) per video | 0 |
+| Start error | `sync.start − ai.start`, median and worst 10% | within one caption line (about 3–5 s) |
+| Thumbnail acceptance | steps never retaken or redone | measure first, then set |
+| Cost per video | sum of `usage.cost` | under 5 cents any device |
 
-## 7. Measuring it (eval set from data we already have)
-
-- **Ground truth:** every 📍/first-photo sync stores the true `start`. Every 🎯 Redo / ↻ Retake / ✂ Split / N new step is a correction.
-- **Problem:** `setStart()` (snap screen, `public/app.js`) overwrites `start` and `t` on the synced step **and shifts every later unsynced step**. The AI's guesses survive only in the in-memory undo stack.
-- **Fix (E0, small app change):** when a breakdown arrives, store `ai: { start, t }` on every step (synced, never edited). Then: `start error = sync.start − ai.start` per step, per video, per channel.
-
-Metrics:
-- **Step recall:** user-added steps (N/X/✂) per video. Target → 0.
-- **Start error:** median and p90 seconds. Target: p90 < 3 s.
-- **Thumbnail acceptance:** % of steps never retaken/redone.
-- **Cost per video:** OpenRouter `usage` per call (log prompt/completion tokens per task T#).
-
-A fixed **eval set of ~10 videos** (Jeremy's real jobs, including one that showed F2) rerun after each change.
+**Eval set:** 8–10 of Jeremy's real videos, at least two that showed F2, one with no chapters, one mostly silent. Rerun after each phase. A phase ships only if no metric gets worse.
 
 ---
 
-## 8. Experiments (queue)
+## 7. The recommended pipeline
 
-| ID | Question | How | Decides |
-|---|---|---|---|
-| E0 | Keep AI guesses for eval | store `ai:{start,t}` on every step when the breakdown arrives | enables all metrics |
-| E1 | Do Gemini 3 images really cost 1,120 tokens regardless of size via OpenRouter? | log `usage.prompt_tokens` for pickframe/shortlist with 1 vs 4 frames, 384 vs 768 px | contact sheets / `media_resolution` worth it |
-| E2 | Does OpenRouter pass `media_resolution` and video `fps`? | send them, compare `usage` | cost of read + pick |
-| E3 | Transcript in the same breakdown call | add `"transcript": [[sec, "sentence"]…]` to the schema; check quality and timestamps | T2 for free-ish |
-| E4 | F2 root cause | log raw breakdown output before filters on a bunched video | 5.1 hypothesis 3 |
-| E5 | Flash-Lite good enough for transcript and picking? | same videos, compare metrics | cheapest model |
-| E6 | Cascade hit rate | confidence field on pickframe; % low | cost of L3 |
-| E7 | Contact sheet vs separate frames: same pick quality? | same frames both ways, compare picks | L3 design |
-| E8 | Text-model segmentation vs video-model segmentation | transcript → DeepSeek steps vs today, on eval set | L2/L3 core |
-| E9 | L4 floor: local score only inside a good window | no vision call; acceptance rate | how much vision we need |
+### 7.1 Transcript (T2)
+
+- One function, `transcript(videoId)`, so the provider can be swapped. First pick: **Supadata** (returns `{ text, offset, duration }` per line in ms; free tier 100 requests a month; AI transcription fallback when a video has no captions, at 2 credits per video minute). Alternative: **TranscriptAPI** ($0.0015–0.005 per transcript). *(Check on signup that auto-generated captions count as "native".)*
+- Needs one new secret in Cloudflare. Value goes in Doppler, not the repo or the vault.
+- Cached in KV by video id with no expiry. A video's captions are fetched once, ever.
+- Merge caption fragments into lines of about one sentence (5–8 s) before use. A 20-minute video becomes roughly 150–200 numbered lines.
+- **No captions and no provider:** fall back to today's video call (with the Phase 0 fixes). It stays in the code as the safety net, not the main road.
+
+Rejected: asking Gemini to write the transcript inside the breakdown call (v0.1's E3). It adds 4–6k output tokens against an 8k limit, and the timestamps would be model-written, which breaks R1.
+
+### 7.2 Cut into steps (T3–T5): labelling, not writing
+
+Input to the text model (`MODEL`, DeepSeek V4.1 Flash):
+
+```
+L1 [0:00] hey guys today we're doing front pads and rotors on a...
+L2 [0:07] you'll need a 14 and a 17 millimeter socket...
+...
+Chapters (fixed boundaries): 0:00 Intro · 1:12 Wheel off · ...
+```
+
+Output:
+
+```
+{"spans": [
+  {"from": 1, "to": 9,  "kind": "skip", "why": "intro, tool list"},
+  {"from": 10, "to": 16, "kind": "step", "title": "...", "detail": "...", "look_at": "...", "warning": ""},
+  ...],
+ "tools": [], "parts": [], "specs": []}
+```
+
+Rules in the prompt: one part or fastener group per step; no limit on the number of steps; every line from L1 to the last must be inside exactly one span; `look_at` names a physical thing a camera could see.
+
+No `start`, no `t`, no `box` in the output. Fewer output tokens than today, and nothing to get wrong about time.
+
+Long videos: above about 250 lines, cut in pieces of about 10 minutes, passing the previous piece's last step in. Each answer stays small, so it can't be cut off.
+
+### 7.3 Check the cut (T6): code only
+
+1. Spans are contiguous from L1 to the last line. If not, re-ask for the missing range only.
+2. Any step longer than 90 s: re-ask "is this one action? If not, split it", sending only that span's lines.
+3. Any `skip` longer than 60 s that isn't at the very start or end: re-ask.
+4. A stretch of 20 s or more with **no caption lines** inside a step is silent work. Mark it. Its frames get looked at in 7.4 with the question "is something new being done here?". This is how steps that are shown but never said get caught.
+5. `finish_reason: length` on any answer: the result is marked incomplete and retried in smaller pieces. Never silently repaired.
+
+### 7.4 Shortlist per step (T7–T9): one numbered sheet
+
+1. The browser takes **every storyboard cell between the step's `start` and `end`** (it already receives whole sprite sheets). More than 16: keep the 16 most different from each other, in time order.
+2. It draws them into one image as a grid, each cell with a big number burned in, and sends that one image to a new route `/api/picksheet`.
+3. The vision model answers `{"picks": [7, 4, 11], "shows": "yes" | "partly" | "no", "why": "..."}`. Best first. It can say `"no"`.
+4. Code maps numbers back to cells and exact times. Pick 1 is the thumbnail (`mt` set from the cell's time). Picks 2–5 become the step's extra views, which the app already supports.
+
+Why a sheet: on Gemini 3 and 4, an image is billed a fixed 1,120 tokens at default resolution (280 at `low`), per Google's media-resolution page, whatever its pixel size *(not yet confirmed against OpenRouter's `usage`)*. Sixteen cells on one sheet cost the same as one cell sent alone. Today's 5 separate cells cost 5,600 tokens to look at 5 moments; the sheet looks at the whole step for 1,120.
+
+### 7.5 Sharp thumbnail and box (T10): computer only
+
+1. 🖥 Sharper plays the video as it does now, but grabs a short burst (±1 s) at each of the 3–5 picked times instead of 9 frames around `t`. Local sharpness keeps the best frame of each burst.
+2. The browser tiles those into one 2×2 (or 3×2) sheet at full sheet resolution and calls `/api/picksheet` again, this time asking for the box too.
+3. The box comes back in sheet coordinates. Code converts it to the chosen frame's coordinates (the grid geometry is known).
+
+On iPad this stage doesn't run. 7.4's best cell is the thumbnail, and its box can be asked for in the same call.
+
+### 7.6 When the model isn't sure (T11)
+
+1. `shows: "no"` or `"partly"` → same sheet to the stronger photo mode.
+2. Still unsure → the step is marked `unsure`, and tapping it opens **the sheet itself**: Jeremy taps the best of the numbered cells. One tap, no video playback. The tap is saved as ground truth.
+3. 🎯 Pick photos myself stays as the last resort.
+
+### 7.7 Cost, side by side
+
+*Estimates. 20-minute video, 18 steps. Gemini 3.8 Flash $0.75 in / $3.75 out per M tokens; DeepSeek V4.1 Flash $0.05–0.45 in / $0.20–1.80 out depending on provider (OpenRouter, checked 2026-12-06). Image cost assumes 1,120 tokens each.*
+
+| | Today | Recommended |
+|---|---|---|
+| Learn what was said | video call ≈ 114k tokens in ≈ $0.086, + ≈ $0.02 out | transcript service ≈ $0.001–0.005, or free tier |
+| Cut into steps | (same call) | text call ≈ 7k in, 2.5k out ≈ under $0.01 |
+| Pick, any device | 18 × 5 images ≈ 109k tokens ≈ $0.08 | 18 × 1 sheet ≈ 28k tokens in, short answers ≈ $0.03 |
+| Sharp pick, computer | 18 × 4 images ≈ 90k tokens ≈ $0.07 (instead of the row above) | + 18 × 1 sheet ≈ $0.03 |
+| **Total** | **≈ $0.18–0.19** | **≈ $0.04 any device, ≈ $0.07 with Sharper** |
+
+If Gemini Flash-Lite ($0.30 / $2.50) picks as well on the eval set, the picking rows drop by more than half again.
 
 ---
 
-## 9. Open questions for Jeremy
+## 8. Build plan
 
-1. Which 5–10 videos should be the eval set? (One with the bunched-end bug is a must.)
-2. Is a thumbnail that's "right step, right part, slightly soft" acceptable, or is sharpness a hard rule (tab capture only)?
-3. Budget ceiling per video for the read + pictures? (Sets whether L2 or L3.)
+Each phase is one PR against the live branch. Each is useful on its own, and each is checked on the eval set before the next starts.
+
+### Phase 0: stop the silent failures and start measuring (small, no new services)
+
+1. Remove "Make 8-25 steps". Replace with the granularity rule (R4).
+2. Ask for times as `"MM:SS"` strings (`parseLength()` already reads them).
+3. Raise `max_output_tokens` to 16,000 and read `status` / `incomplete_details`. If cut off, set `cut: true` on the result and show "this video's step list may be incomplete".
+4. Return `raw: { steps, dropped }` counts (before and after the end-of-video filter) and `usage` on every AI route.
+5. Save `ai: { start, t }` on every step when a breakdown arrives.
+
+**Result:** F2 is likely reduced straight away, and one bunched video rerun tells us which suspect in section 4 is real.
+
+### Phase 1: transcript
+
+1. `transcript(videoId)` + KV cache + provider secret.
+2. `/api/breakdown` attaches caption lines to today's steps, read-only, so we can compare the model's `start` with where the words actually are. No behaviour change yet.
+
+### Phase 2: steps from the transcript
+
+1. Labelling call (7.2) and the code checks (7.3).
+2. Steps get `start` and `end`. Old video call becomes the fallback.
+3. Gate: step recall and start error both better than Phase 0 on the eval set.
+
+### Phase 3: numbered sheets on any device
+
+1. `/api/picksheet`. Storyboard cells for the whole stretch (7.4).
+2. Picks 2–5 saved as extra views.
+3. Log `usage` to settle the 1,120-tokens-per-image question with real numbers.
+
+### Phase 4: Sharper uses the picks (7.5)
+
+### Phase 5: unsure handling and "tap the best of 9" (7.6)
+
+---
+
+## 9. Other methods looked at
+
+| Method | Verdict | Why |
+|---|---|---|
+| Patch today's video call only (Phase 0 on its own) | **Do it, but it isn't the end state** | Fixes F2's likely causes; still pays ~114k tokens a video and still trusts model-written times |
+| Have Gemini watch just each step's clip (start/end offsets) | **Dead end** | Since Aug 2026, offsets on YouTube links clip the frames but still bill the whole video's audio (Google forum report, no fix posted). OpenRouter documents no way to pass offsets or frame rate at all |
+| Lower the video frame rate to make the read cheap | **Dead end via OpenRouter** | Same: only `processing: static/agentic` is documented |
+| Show the model the whole video as storyboard sheets plus the transcript, in one call | **Experiment (X1)** | A 20-minute video is about 5–10 sprite sheets, so ~6–11k tokens for "eyes on everything". Could replace check 4 in 7.3. Risk: one call doing too much |
+| No vision at all: best local score inside the step's stretch | **Experiment (X2), as the floor** | Sharp and still isn't the same as showing the right part. Worth knowing how often it's enough |
+| Small image-text model in the browser (CLIP-style) to score frames against `look_at` for free | **Park** | 100 MB+ download on an iPad, and storyboard cells are tiny. Revisit if picking cost ever matters |
+| Compare the job's videos against each other | **Later (X3)** | A step present in video A and missing in B points at a merged stretch in B. Text only, nearly free, uses `/api/jobsteps` |
+| Three models voting | **No** | Coverage checks by code catch the same errors for nothing |
+
+---
+
+## 10. Experiments
+
+| ID | Question | When |
+|---|---|---|
+| E0 | Does a bunched video have exactly 25 steps? `t % 100` never 60–99? | now, from saved data |
+| E1 | Does an image really cost 1,120 tokens whatever its size, through OpenRouter? | Phase 0 `usage` logging |
+| E2 | Which F2 suspect is real? Rerun a bunched video with Phase 0 | after Phase 0 |
+| E3 | How far are model-written `start`s from the caption line that says the step? | Phase 1 |
+| E4 | Text labelling vs the video call: recall and start error | Phase 2 |
+| E5 | Sheet vs separate images: same picks? How many cells before picks get worse (9, 16, 25)? | Phase 3 |
+| E6 | Flash-Lite vs Flash on sheets | Phase 3 |
+| E7 | How often is `shows` not "yes"? (sets the cost of 7.6) | Phase 3 |
+| X1–X3 | see section 9 | after Phase 3 |
+
+---
+
+## 11. Open questions for Jeremy
+
+1. **Add a transcript service?** New account and key. Free tier likely covers personal use; otherwise about $5 a month. The whole recommended pipeline rests on this.
+2. **Does a video that bunched its last steps have exactly 25 steps?**
+3. **Which videos go in the eval set?** 8–10, including two that bunched.
+4. **"Reverse of removal" videos:** one "Reassemble in reverse order" step that links back to the removal photos (section 4)?
+5. Is "right part, slightly soft" acceptable on iPad, given the storyboard is the ceiling there?
 
 ---
 
 ## Sources
 
-- Gemini media resolution (tokens per image / video frame, audio 25 tok/s): https://ai.google.dev/gemini-api/docs/media-resolution
-- Gemini 3.8 Flash pricing (OpenRouter, $0.75 / $3.75 per M, 2026-12-05): https://openrouter.ai/models/google/gemini-3.8-flash
-- Gemini 3.5 Flash-Lite pricing (OpenRouter, $0.30 / $2.50 per M): https://openrouter.ai/models/google/gemini-3.5-flash-lite
-- Repo: `src/index.js` (`breakdown`, `pickFrame`, `shortlistFrames`, `storyboard`), `public/app.js` (`cloudShots`, `captureVideo`, `burst`, `bestShots`, `manualCapture`)
+- Gemini media resolution (image 1,120 / 560 / 280 tokens by level; video 70 tokens a frame; audio 25 tokens a second; per-item `resolution`): https://ai.google.dev/gemini-api/docs/media-resolution
+- Gemini video understanding (1 frame a second, `MM:SS` timestamps, about 100 tokens a second at low resolution, YouTube links on AI Studio only): https://ai.google.dev/gemini-api/docs/video-understanding
+- OpenRouter video inputs (only `processing` documented; YouTube links on Google AI Studio only): https://openrouter.ai/docs/guides/overview/multimodal/videos.md
+- Google forum, offsets on YouTube links still bill full audio (2026-08-19): https://discuss.ai.google.dev/t/videometadata-clipping-on-youtube-urls-no-longer-clips-audio-frames-still-clipped-20x-token-inflation-on-long-videos/178970
+- Gemini 3.8 Flash price: https://openrouter.ai/models/google/gemini-3.8-flash
+- DeepSeek V4.1 Flash price: https://openrouter.ai/models/deepseek/deepseek-v4.1-flash
+- Supadata transcript API: https://supadata.ai/youtube-transcript-api
+- Transcript provider comparison: https://transcriptapi.com/blog/youtube-transcript-api-comparison
+- Repo: `src/index.js` (`breakdown`, `videoLlm`, `parseJson`, `closeTruncated`, `pickFrame`, `shortlistFrames`, `storyboard`), `public/app.js` (`cloudShots`, `captureVideo`, `burst`, `bestShots`, `manualCapture` → `setStart`)
 
 ---
 
 ## Log
 
-- **2026-12-05 (Opus):** v0.1. Documented today's pipeline, task breakdown, steelman ladder, cost math, experiment queue. Nothing tested yet; all costs are from docs and list prices.
+- **2026-12-06 (Fable):** v0.2. Rewrote sections 3–11 around one rule: models answer with line and frame numbers, never times. Recommended pipeline is captions → text labelling → code coverage checks → one numbered sheet per step. Ranked five suspects for F2 from the code (the "8-25 steps" limit first; silent cut-off repair in `closeTruncated()` is new). Found per-clip video watching is a dead end for YouTube links. Replaced "Gemini writes the transcript" with a transcript service. Prices rechecked. Not done: no model calls were run and Jeremy's saved steps weren't read (the live app isn't reachable from the cloud session), so section 4 is ranked, not proven.
+- **2026-12-05 (Opus):** v0.1. Documented today's pipeline, task breakdown, steelman ladder, cost math, experiment queue.
