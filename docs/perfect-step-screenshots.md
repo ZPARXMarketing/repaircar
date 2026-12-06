@@ -1,6 +1,6 @@
 # Perfect step screenshots: working doc
 
-> **Status:** v0.2 (Fable pass, 2026-12-06). v0.1 was the Opus draft (2026-12-05).
+> **Status:** v0.3 (Phase 0 built, 2026-12-06). v0.2 Fable pass, v0.1 Opus draft (2026-12-05).
 > **Goal:** for every repair video, the app finds the right steps and the right photo for each step, every time, with no manual work, on a really inexpensive model.
 > **How to read it:** section 0 is the whole answer on one screen. Sections 1–2 are facts about the repo today. Sections 3–6 are the reasoning. Section 7 is the pipeline to build. Section 8 is the build plan. Anything not yet measured is marked *(unverified)*. Add findings to the **Log** at the bottom, newest first.
 
@@ -125,6 +125,8 @@ The pattern: the oracle's safety comes from **structure**, not from intelligence
 ## 4. F2: why the last steps bunch into one
 
 Not yet proven. Live data wasn't reachable from this pass, so these are ranked from the code, each with a check that costs nothing.
+
+**Update 2026-12-06 (Jeremy):** the video that bunched its last steps had **20** steps, not 25, so suspect 1 (the cap) is unlikely to be the cause on its own. Phase 0 removes it anyway. That moves 3 (cut-off), 4 (MMSS) and 2 (reverse of removal) up. Phase 0 makes 3 and 4 visible on the next read: `cut`, `raw.dropped` / `raw.late`, `raw.plain`.
 
 | Rank | Suspect | Why it fits | Zero-cost check |
 |---|---|---|---|
@@ -335,8 +337,8 @@ Each phase is one PR against the live branch. Each is useful on its own, and eac
 
 ## 11. Open questions for Jeremy
 
-1. **Add a transcript service?** New account and key. Free tier likely covers personal use; otherwise about $5 a month. The whole recommended pipeline rests on this.
-2. **Does a video that bunched its last steps have exactly 25 steps?**
+1. ~~**Add a transcript service?**~~ Yes (Jeremy, 2026-12-06). Supadata, Phase 1. New account and key. Free tier likely covers personal use; otherwise about $5 a month. The whole recommended pipeline rests on this.
+2. ~~**Does a video that bunched its last steps have exactly 25 steps?**~~ No, 20.
 3. **Which videos go in the eval set?** 8–10, including two that bunched.
 4. **"Reverse of removal" videos:** one "Reassemble in reverse order" step that links back to the removal photos (section 4)?
 5. Is "right part, slightly soft" acceptable on iPad, given the storyboard is the ceiling there?
@@ -358,6 +360,8 @@ Each phase is one PR against the live branch. Each is useful on its own, and eac
 ---
 
 ## Log
+
+- **2026-12-06 (Opus, Phase 0 PR):** Built Phase 0 in `src/index.js` + `public/app.js`. (1) "Make 8-25 steps" replaced by "one step per part or fastener group, no limit, cover to the end, reverse-of-removal = one step". (2) `start`/`t` asked as `"MM:SS"`; `toSec()` reads MM:SS, H:MM:SS or plain seconds; a `start` of 0:00 is no longer lost. (3) `max_output_tokens` 16000; `status` / `incomplete_details` read; a cut or JSON-patched answer sets `cut: true` and the app shows "may be incomplete". (4) Breakdown returns `raw: { steps, dropped, late[], plain }` (`plain` = times written as bare numbers despite MM:SS, the suspect-4 tell). Every AI route returns `usage: { calls[{task, model, in, out, think, cost, cut?, fixed?}], in, out, cost }` (OpenRouter includes `usage.cost` on every response). (5) Every step gets `ai: { start, t }`, which `setStart()` never touches. Saved breakdowns keep `raw`, `cut` and `usage`, so E0/E1/E2 can be read from saved data. Jeremy answered: bunched video had 20 steps; transcript service approved (Phase 1, Supadata).
 
 - **2026-12-06 (Fable):** v0.2. Rewrote sections 3–11 around one rule: models answer with line and frame numbers, never times. Recommended pipeline is captions → text labelling → code coverage checks → one numbered sheet per step. Ranked five suspects for F2 from the code (the "8-25 steps" limit first; silent cut-off repair in `closeTruncated()` is new). Found per-clip video watching is a dead end for YouTube links. Replaced "Gemini writes the transcript" with a transcript service. Prices rechecked. Not done: no model calls were run and Jeremy's saved steps weren't read (the live app isn't reachable from the cloud session), so section 4 is ranked, not proven.
 - **2026-12-05 (Opus):** v0.1. Documented today's pipeline, task breakdown, steelman ladder, cost math, experiment queue.

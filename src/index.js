@@ -63,37 +63,69 @@ export default {
       if (request.method !== "POST") return json({ error: "POST only" }, 405);
 
       const body = await request.json();
+      // Every AI call in this request adds its tokens and cost here (and whether its answer was cut off);
+      // the answer carries them back as `usage`, so each saved result records what it cost.
+      env = { ...env, _use: [], _task: url.pathname.slice(5) };
       // Settings > AI models: a call may ask for a mode (cheap / balanced / best); it picks that job's model for this call only.
       if (KIND_OF[url.pathname] && TIERS.includes(body.mode) && body.mode !== "cheap") env = await withMode(env, KIND_OF[url.pathname], body.mode);
-      switch (url.pathname) {
-        case "/api/diagnose":
-          return json(await diagnose(env, body));
-        case "/api/videos":
-          return json(await findVideos(env, body));
-        case "/api/breakdown":
-          return json(await breakdown(env, body));
-        case "/api/pickframe":
-          return json(await pickFrame(env, body));
-        case "/api/namestep":
-          return json(await nameStep(env, body));
-        case "/api/shortlist":
-          return json(await shortlistFrames(env, body));
-        case "/api/ask":
-          return json(await ask(env, body));
-        case "/api/prices":
-          return json(await prices(env, body));
-        case "/api/jobsteps":
-          return json(await jobSteps(env, body));
-        case "/api/stepinfo":
-          return json(await stepInfo(env, body));
-        default:
-          return json({ error: "Not found" }, 404);
-      }
+      const out = await aiRoute(env, url.pathname, body);
+      if (out instanceof Response) return out;
+      if (out && typeof out === "object" && !Array.isArray(out) && env._use.length) out.usage = useSummary(env._use);
+      return json(out);
     } catch (err) {
       return json({ error: err.message || String(err) }, 500);
     }
   },
 };
+
+async function aiRoute(env, path, body) {
+  switch (path) {
+    case "/api/diagnose":
+      return diagnose(env, body);
+    case "/api/videos":
+      return findVideos(env, body);
+    case "/api/breakdown":
+      return breakdown(env, body);
+    case "/api/pickframe":
+      return pickFrame(env, body);
+    case "/api/namestep":
+      return nameStep(env, body);
+    case "/api/shortlist":
+      return shortlistFrames(env, body);
+    case "/api/ask":
+      return ask(env, body);
+    case "/api/prices":
+      return prices(env, body);
+    case "/api/jobsteps":
+      return jobSteps(env, body);
+    case "/api/stepinfo":
+      return stepInfo(env, body);
+    default:
+      return json({ error: "Not found" }, 404);
+  }
+}
+
+// One line per AI call: tokens in/out (reasoning is part of out), cost in credits ($), cut = the answer hit
+// its length limit, fixed = broken JSON was patched (a cut-off list keeps only the items that came whole).
+function meter(env, model, u = {}, flags = {}) {
+  if (!env._use) return;
+  const n = (x) => (x != null && Number.isFinite(+x) ? +x : null);
+  env._use.push({
+    task: env._task || "", model,
+    in: n(u?.input_tokens ?? u?.prompt_tokens),
+    out: n(u?.output_tokens ?? u?.completion_tokens),
+    think: n((u?.output_tokens_details || u?.completion_tokens_details)?.reasoning_tokens),
+    cost: n(u?.cost),
+    ...(flags.cut ? { cut: true } : {}),
+    ...(flags.fixed ? { fixed: true } : {}),
+  });
+}
+function useSummary(calls) {
+  const sum = (k) => calls.reduce((a, c) => (c[k] == null ? a : (a ?? 0) + c[k]), null);
+  const cost = sum("cost");
+  return { calls, in: sum("in"), out: sum("out"), cost: cost == null ? null : +cost.toFixed(6) };
+}
+
 
 /* ----------------------------- cloud storage (KV) -----------------------------
    state           -> {state, updatedAt}  (everything except photos)
@@ -327,7 +359,12 @@ async function llmOnce(env, messages, { model, jsonMode = true, maxTokens = 4000
     throw new Error(`OpenRouter: ${data.error?.message || res.status}`);
   }
   const text = data.choices?.[0]?.message?.content || "";
-  return jsonMode ? parseJson(text) : text;
+  const fix = {};
+  try {
+    return jsonMode ? parseJson(text, fix) : text;
+  } finally {
+    meter(env, data.model || model || env.MODEL, data.usage, { cut: data.choices?.[0]?.finish_reason === "length", fixed: fix.fixed });
+  }
 }
 
 // Gemini (via OpenRouter Responses API) can watch YouTube links directly.
@@ -350,7 +387,7 @@ async function videoLlm(env, prompt, videoUrl) {
         body: JSON.stringify({
           model: env.VIDEO_MODEL,
           ...(/^google\//.test(env.VIDEO_MODEL) ? { provider: { order: ["google-ai-studio"] } } : {}),
-          max_output_tokens: 8000,
+          max_output_tokens: 16000, // reasoning shares this; 8000 could cut a long step list off
           reasoning: { effort: env.VIDEO_EFFORT || "low" },
           input: [
             {
@@ -374,7 +411,10 @@ async function videoLlm(env, prompt, videoUrl) {
         .filter((c) => c.type === "output_text")
         .map((c) => c.text)
         .join("");
-      return parseJson(text);
+      // Cut off (status "incomplete", reason max_output_tokens): keep what came through, but say so.
+      const cut = data.status === "incomplete" || !!data.incomplete_details;
+      const fix = {};
+      try { return parseJson(text, fix); } finally { meter(env, data.model || env.VIDEO_MODEL, data.usage, { cut, fixed: fix.fixed }); }
     } catch (e) {
       lastErr = e.name === "TimeoutError" ? new Error("timed out after 110s") : e;
       if (Date.now() - t0 > 30000) break; // slow failure: don't make the user wait twice
@@ -386,7 +426,7 @@ async function videoLlm(env, prompt, videoUrl) {
 // Models sometimes wrap JSON in code fences or chat, or get cut off at max_tokens. Try, in order:
 // the whole text, the outermost {...}, then (cut off) the longest prefix that ends on a complete
 // object/array, closed off. A cut-off list keeps every item that came through whole.
-function parseJson(text) {
+function parseJson(text, info = {}) {
   text = String(text || "").replace(/```(?:json)?/gi, "").trim();
   try { return JSON.parse(text); } catch {}
   const start = text.indexOf("{");
@@ -394,7 +434,7 @@ function parseJson(text) {
     const end = text.lastIndexOf("}");
     if (end > start) { try { return JSON.parse(text.slice(start, end + 1)); } catch {} }
     const fixed = closeTruncated(text.slice(start));
-    if (fixed) { try { return JSON.parse(fixed); } catch {} }
+    if (fixed) { try { const r = JSON.parse(fixed); info.fixed = true; return r; } catch {} }
   }
   throw new Error("Model did not return valid JSON");
 }
@@ -846,8 +886,8 @@ const STEPS_SCHEMA = `Return ONLY JSON:
   "specs": ["torque specs, fluid capacities, gaps etc. mentioned"],
   "steps": [
     {
-      "start": seconds_into_video_as_integer when this step BEGINS: the moment the narrator starts saying what this step is, or the hands first move on to it (listen to the audio),
-      "t": seconds_into_video_as_integer,
+      "start": "MM:SS" when this step BEGINS: the moment the narrator starts saying what this step is, or the hands first move on to it (listen to the audio),
+      "t": "MM:SS" (H:MM:SS past an hour), the moment to screenshot,
       "title": "short step title",
       "detail": "what to do",
       "look_at": "exactly what is on screen at t: which bolt/clip/connector, its size, where it is relative to other parts",
@@ -857,7 +897,7 @@ const STEPS_SCHEMA = `Return ONLY JSON:
   ]
 }
 Think like someone pausing the video to take a screenshot of each important moment: every bolt location, connector, clip, part orientation, and before/after view.
-Make 8-25 steps in order. Pick t where the key part is clearly in frame (hands not covering it), not when the narrator just talks. start is never after t, and never before the previous step's t.`;
+One step per part or fastener group (each bolt set, connector, clip, part coming off or going on). There is no limit on the number of steps: cover the whole video to the end, and never fold several actions into one final step. If the video only says the rest is "the reverse of removal", make one step saying so. Steps in order. Write every time as "MM:SS", as the video's clock shows it. Pick t where the key part is clearly in frame (hands not covering it), not when the narrator just talks. start is never after t, and never before the previous step's t.`;
 
 async function breakdown(env, { videoId, car, problem, length = "", deep = true }) {
   if (!/^[\w-]{11}$/.test(videoId || "")) throw new Error("Bad video id");
@@ -897,19 +937,45 @@ async function breakdown(env, { videoId, car, problem, length = "", deep = true 
     source = source || "used description only (estimates)";
   }
 
-  // Drop steps the model placed past the end of the video (they'd show the end screen).
+  // Times come back as "MM:SS" (older answers: seconds). Every step keeps the AI's own first guess in
+  // `ai`, which nothing edits later, so Jeremy's syncs can be measured against it.
   const dur = parseLength(length) || meta.lengthSeconds;
-  if (dur && Array.isArray(result.steps)) {
+  const raw = { steps: 0, dropped: 0, late: [], plain: 0 };
+  if (Array.isArray(result.steps)) {
+    raw.steps = result.steps.length;
     result.steps = result.steps
       .map((st) => {
-        const t = Math.max(0, Math.round(parseLength(st.t) || Number(st.t) || 0));
-        const s0 = st.start == null ? null : Math.round(parseLength(st.start) || Number(st.start));
-        return { ...st, t, start: Number.isFinite(s0) && s0 >= 0 && s0 <= t && t - s0 <= 60 ? s0 : null }; // when the step begins (guided photos land here)
+        if (/^\s*\d+\s*$/.test(String(st.t ?? ""))) raw.plain++; // a bare number where MM:SS was asked
+        const t = Math.max(0, Math.round(toSec(st.t) ?? 0));
+        const s0 = toSec(st.start);
+        const s1 = s0 == null ? null : Math.round(s0);
+        return {
+          ...st, t,
+          start: s1 != null && s1 >= 0 && s1 <= t && t - s1 <= 60 ? s1 : null, // when the step begins (guided photos land here)
+          ai: { start: s1, t },
+        };
       })
-      .filter((st) => st.t < dur - 3)
+      .filter((st) => {
+        // Drop steps the model placed past the end of the video (they'd show the end screen), but say so.
+        if (!dur || st.t < dur - 3) return true;
+        raw.dropped++;
+        raw.late.push({ title: String(st.title || "").slice(0, 80), t: st.t });
+        return false;
+      })
       .sort((a, b) => a.t - b.t);
   }
-  return { ...result, source, meta };
+  if (!raw.late.length) delete raw.late;
+  // Cut off or patched JSON: the last steps may be missing. Never silent (doc R6).
+  const kept = (env._use || []).at(-1); // the call whose answer we kept is always the last one
+  const cut = !!(kept && (kept.cut || kept.fixed));
+  return { ...result, source, meta, raw, ...(cut ? { cut: true } : {}) };
+}
+
+// "MM:SS" / "H:MM:SS" / seconds -> seconds, or null when there is no usable time.
+function toSec(v) {
+  if (v == null || v === "") return null;
+  const n = String(v).includes(":") ? parseLength(String(v).trim()) : Number(v);
+  return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
 /* ----------------------------- fill in a step you added yourself ----------------------------- */
