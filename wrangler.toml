@@ -31,6 +31,12 @@ FALLBACK_MODEL = "anthropic/claude-haiku-5.5"
 VIDEO_MODEL = "google/gemini-3.8-flash"
 PHOTO_MODEL = "google/gemini-3.8-flash"
 
+# Previews use the live cloud storage (Jeremy, 2026-12-06), so a preview shows all your jobs and photos
+# after 🔑 Log in. Anything changed on a preview changes the real data too.
+[[previews.kv_namespaces]]
+binding = "STORE"
+id = "0a7829c53e0745939b5da7a6d6ffdf3a"
+
 # Secrets (set in Cloudflare dashboard or `npx wrangler secret put NAME`):
 #   OPENROUTER_API_KEY  - required
 #   APP_PASSWORD        - recommended, locks the site so nobody else burns your credits
