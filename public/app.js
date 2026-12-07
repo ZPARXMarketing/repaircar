@@ -1010,6 +1010,33 @@ function toggleFav(vid) {
 /* ---------------- breakdown (one tab per video) ---------------- */
 const breakFail = {}; // video id -> why reading its steps failed (button turns into Retry)
 const capFail = {}; // video id -> why its screenshots failed
+// Blurry photos: YouTube's preview frames (what 📸 Fetch gets without a computer) are only 160-320 px wide,
+// its thumbnails 480 px, so they look soft when shown big. 🖥 Sharper / 🎯 Pick myself record the real
+// player (about 1000-1920 px). Anything under LOWRES px wide is flagged so it can be re-taken sharp.
+const LOWRES = 640;
+const photoW = {}; // photo key -> [data length, pixel width]
+async function widthOf(k) {
+  const d = photos[k];
+  if (!d) return 0;
+  if (photoW[k]?.[0] === d.length) return photoW[k][1];
+  const w = await loadImg(d).then((im) => im.naturalWidth).catch(() => 0);
+  photoW[k] = [d.length, w];
+  return w;
+}
+// Steps of a video whose main photo is a small preview frame.
+async function lowResSteps(vid) {
+  const steps = state.breakdowns?.[vid]?.data?.steps || [];
+  const ws = await Promise.all(steps.map((s, i) => (goodShot(keyOf(vid, s, i)) ? widthOf(keyOf(vid, s, i)) : 0)));
+  return ws.map((w, i) => (w && w < LOWRES ? i : -1)).filter((i) => i >= 0);
+}
+// Every saved step photo shows a "low-res" tag when it's that small (works for old photos too).
+document.addEventListener("load", (e) => {
+  const im = e.target;
+  if (im?.tagName !== "IMG" || !im.src.startsWith("data:") || !im.closest(".shot, .ss-item")) return;
+  const tag = im.parentElement.querySelector(":scope > .lowres");
+  if (im.naturalWidth && im.naturalWidth < LOWRES) { if (!tag) im.insertAdjacentHTML("afterend", `<span class="lowres" title="A small YouTube preview frame (${im.naturalWidth} px wide), so it looks blurry. 🖥 Sharper on a computer re-takes it full size.">low-res</span>`); }
+  else tag?.remove();
+}, true);
 let capturing = false; // screenshots running (the player is full screen)
 const canCapture = () => !!navigator.mediaDevices?.getDisplayMedia && !/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
 const active = () => state.breakdowns?.[state.active];
@@ -1077,11 +1104,12 @@ function renderBreakdown() {
     <div class="banner">
         <div><b>📸 ${!nPhotos ? "This video has no screenshots yet" : missing.length ? `${missing.length} of ${(b.steps || []).length} steps have no screenshot` : `All ${nPhotos} steps have a screenshot`}</b><br><span class="muted">${nPhotos
           ? "Bad or missing ones? Fetch them again here, or tap <b>↻ Retake</b> on one step below."
-          : "Pulls a frame for each step from YouTube and lets the AI pick the clearest one. Works on any device."}${cap ? " <b>🖥 Sharper</b> records this tab instead: bigger photos, takes a few minutes. <b>🎯 Pick photos myself</b>: the video plays with the step's name on top; press S (or click) for as many photos as you like, then D for the next step." : ""}</span>${failNote}
+          : "Pulls a frame for each step from YouTube and lets the AI pick the clearest one. Works on any device."}${cap ? " <b>🖥 Sharper</b> records this tab instead: bigger photos, takes a few minutes. <b>🎯 Pick photos myself</b>: the video plays with the step's name on top; press S (or click) for as many photos as you like, then D for the next step." : ""}</span>${failNote}<span id="lowNote" class="muted"></span>
           ${SHARE ? "" : `<div class="pick-model"><span>AI that picks the photos</span><div id="photoMode" data-modes="photo"></div></div>`}</div>
         <div class="row">
           ${missing.length && nPhotos ? `<button class="primary" id="cloudMissing">↻ Fetch the ${missing.length} missing</button>` : ""}
           <button class="${missing.length && nPhotos ? "" : "primary"}" id="cloudAll">${capFail[v.id] && !nPhotos ? "↻ Retry screenshots" : nPhotos ? "↻ Re-fetch all screenshots" : "📸 Fetch screenshots"}</button>
+          ${cap && !SHARE ? `<button class="primary hidden" id="sharpenLow" title="Re-takes only the blurry ones from the real player: pick this tab in the share popup"></button>` : ""}
           ${cap ? `<button class="quiet" id="captureAll" title="Records this tab: pick it in the share popup">🖥 Sharper${THOROUGH_ON && state.thorough ? " 🔍 thorough" : ""} (this computer)</button><button class="quiet" id="captureManual" title="The video plays full screen; you press Space or click to take each photo">🎯 Pick photos myself</button>` : ""}
           ${nPhotos && !SHARE ? `<button class="quiet" id="delAllPhotos" title="Delete every photo of this video's steps">🗑 Delete all photos</button>` : ""}
         </div>
@@ -1140,6 +1168,12 @@ function renderBreakdown() {
   $("#askVideo").onclick = () => askBox($("#askVideoBox"), active().problem, `Watching video "${v.title}". Steps: ${(b.steps || []).map((s) => s.title).join("; ")}`);
   if ($("#captureAll")) $("#captureAll").onclick = (e) => captureVideo(v.id, { btn: e.currentTarget });
   if ($("#captureManual")) $("#captureManual").onclick = () => manualCapture(v.id);
+  if (!SHARE) lowResSteps(v.id).then((low) => {
+    if (state.active !== v.id || !low.length) return;
+    const n = low.length, btn = $("#sharpenLow"), note = $("#lowNote");
+    if (note) note.innerHTML = `<br>🔍 ${n} photo${n === 1 ? " is a" : "s are"} small YouTube preview frame${n === 1 ? "" : "s"} (marked low-res), so ${n === 1 ? "it looks" : "they look"} blurry. ${cap ? "<b>🖥 Sharpen</b> re-takes just those from the real video." : "Open this job on a computer and tap <b>🖥 Sharpen</b> to re-take them full size; a phone or iPad can only get YouTube's small frames."}`;
+    if (btn) { btn.textContent = `🖥 Sharpen ${n} blurry photo${n === 1 ? "" : "s"}`; btn.classList.remove("hidden"); btn.onclick = (e) => captureVideo(v.id, { btn: e.currentTarget, only: low }); }
+  });
   el.querySelectorAll("[data-retake]").forEach((n) => (n.onclick = () => reshoot(v.id, [+n.dataset.retake], n)));
   el.querySelectorAll("[data-split]").forEach((n) => (n.onclick = () => splitStep(v.id, +n.dataset.split)));
   el.querySelectorAll("[data-redo]").forEach((n) => (n.onclick = () => manualCapture(v.id, { redo: +n.dataset.redo })));
@@ -2137,6 +2171,7 @@ async function cloudShots(vid, { btn = null, only = null } = {}) {
     for (const [n, { i, top, pick }] of jobs.entries()) {
       task.set(`AI picking photos · ${n + 1} of ${jobs.length}`);
       const s = steps[i], key = shotKey(vid, i);
+      const sbBox = s.box, wasUnsure = s.unsure;
       delete s.miss; delete s.unsure;
       if (!top.length) continue;
       const r = await pick;
@@ -2156,14 +2191,21 @@ async function cloudShots(vid, { btn = null, only = null } = {}) {
         img = top[Math.floor(top.length / 2)].full;
         if (r) { s.unsure = true; delete s.box; unclear++; }
       }
-      if (img) { if (only?.length === 1) await keepAsExtra(vid, i); const at = top?.find((x) => x.full === img)?.at; if (await shotPut(key, img, only?.length !== 1) && Number.isFinite(at)) s.mt = +(+at).toFixed(1); made++; }
+      const at = top?.find((x) => x.full === img)?.at;
+      if (img && only?.length === 1 && goodShot(key) && (await widthOf(key)) > (await loadImg(img).then((im) => im.naturalWidth).catch(() => 0))) {
+        // ↻ Retake on a step that already has a sharper photo: keep that one on top, add the new frame behind it
+        if (sbBox !== undefined) s.box = sbBox; else delete s.box;
+        if (!wasUnsure) delete s.unsure; else s.unsure = true;
+        await addSnap(vid, i, img, Number.isFinite(at) ? at : photoT(s)); made++;
+      }
+      else if (img) { if (only?.length === 1) await keepAsExtra(vid, i); if (await shotPut(key, img, only?.length !== 1) && Number.isFinite(at)) s.mt = +(+at).toFixed(1); made++; }
       // no clear view: keep whatever photo the step already has (it may be the only good copy)
     }
     save();
     delete capFail[vid];
     if (sb.approx) toast(`YouTube didn't share this video's preview frames this time, only its 3 thumbnails. ${made ? `${made} step${made === 1 ? "" : "s"} got the thumbnail that shows ${made === 1 ? "it" : "them"} (marked "may be unclear")` : "None of them showed a step"}; ${skipped} kept ${skipped === 1 ? "its" : "their"} old photo. Try again later, or 🖥 Sharper on a computer.`, 10000);
     else if (!made && !unclear) throw new Error("YouTube sent no usable frames for this video");
-    else toast(`${made} screenshot${made === 1 ? "" : "s"} saved ✔${unclear ? ` – ${unclear} may be unclear; tap ↻ Retake on one to try again` : ""}`, 6000);
+    else toast(`${made} screenshot${made === 1 ? "" : "s"} saved ✔${unclear ? ` – ${unclear} may be unclear; tap ↻ Retake on one to try again` : ""}${sb.w && sb.w < LOWRES ? ` · These are YouTube's small preview frames (${sb.w} px wide).${canCapture() ? " 🖥 Sharpen re-takes them full size." : " Sharp ones need 🖥 Sharpen on a computer."}` : ""}`, 8000);
    } catch (e) {
     capFail[vid] = e.message;
     throw e;
@@ -2253,7 +2295,7 @@ async function captureVideo(vid, { btn = null, only = null } = {}) {
         else if (r.best) { img = top[r.best - 1].full; s.box = r.box; if (r.ui) withUi++; }
         else { img = [...top].sort((a, b) => b.score - a.score)[0].full; s.unsure = true; delete s.box; unclear++; } // AI unsure: keep the sharpest anyway
       } else failed.push(i);
-      if (img) { if (only?.length === 1) await keepAsExtra(v.id, i); const at = jobs[i]?.top?.find((x) => x.full === img)?.at; if (await shotPut(key, img, only?.length !== 1) && Number.isFinite(at)) s.mt = +(+at).toFixed(1); made++; }
+      if (img) { if (only?.length === 1 && (await widthOf(key)) >= LOWRES) await keepAsExtra(v.id, i); /* a blurry old photo isn't worth keeping */ const at = jobs[i]?.top?.find((x) => x.full === img)?.at; if (await shotPut(key, img, only?.length !== 1) && Number.isFinite(at)) s.mt = +(+at).toFixed(1); made++; }
       // no new photo (unclear or the video didn't play): keep the old one
     }
     save();

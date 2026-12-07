@@ -374,6 +374,7 @@ button.bn-rate { flex: none; font-size: 1em; white-space: nowrap; }
 /* ---------- photo the AI wasn't sure about (kept anyway; ↻ Retake tries again) ---------- */
 .shot .unsure { position: absolute; right: 4px; bottom: 4px; padding: 0 8px; border-radius: var(--radius-pill); background: rgba(0,0,0,.75); color: #fff; font-size: .75em; font-weight: 600; pointer-events: none; }
 .shot { position: relative; }
+.shot .lowres { position: absolute; left: 4px; bottom: 4px; padding: 0 8px; border-radius: var(--radius-pill); background: rgba(0,0,0,.75); color: #fff; font-size: .75em; font-weight: 600; pointer-events: none; }
 
 /* ---------- log in ---------- */
 .login-wrap { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; padding: var(--space-3); background: rgba(0,0,0,.55); }
