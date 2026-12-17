@@ -1,4 +1,4 @@
-// Car Repair Helper - Workbench with synced video steps
+// Car Repair Helper - Job player (was the Workbench): the video with the job steps on the right
 // One shared list of "Job steps" for the job. Each job step points at the matching step (and so the
 // timestamp) in every video that shows it. On a step you can flip through the frames of the current
 // video, see the same step in the other videos, compare them side by side and switch ("Use").
@@ -227,6 +227,87 @@ function benchTools(steps) {
     .filter((t) => { const k = t.toLowerCase().trim(); if (!k || seen.has(k)) return false; seen.add(k); return true; });
 }
 
+/* ---------------- Job player ----------------
+   The video is the main thing. Practice Vault's player (ruler with the loop band, −5 / +5 / Play,
+   speed, Loop, ‹ Step n/N ›, [ Start / End ]) with the job steps down the right. Tapping a step jumps
+   the video to it and loops it. "Watch this step in" switches to another video at the same step.
+   JP is screen state only (not saved): the YouTube player and the loop. */
+const JP = { yt: null, vid: null, ready: false, loop: true, rate: 1, ab: null, timer: null, dur: {} };
+const JP_SPEEDS = [[0.25, "¼×"], [0.5, "½×"], [0.75, "¾×"], [1, "1×"]];
+
+// Where job step k starts in this video (its first matching video step), or null.
+function jpT(st, vid) { const r = refsIn(st, vid)[0]; return r ? vStep(vid, r.s)?.t ?? null : null; }
+const jpDur = (vid) => JP.dur[vid] || (JP.vid === vid && JP.ready && JP.yt.getDuration?.()) || Math.max(60, ...(state.breakdowns[vid]?.data?.steps || []).map((x) => (x.t || 0) + 45));
+// The stretch of video the loop plays for job step i: from its start to the next step's start in this video.
+function jpRange(steps, i, vid) {
+  const a = jpT(steps[i], vid);
+  if (a == null) return null;
+  if (JP.ab && JP.ab.vid === vid && JP.ab.i === i) return { a: JP.ab.a, b: JP.ab.b };
+  const next = steps.map((st) => jpT(st, vid)).filter((t) => t != null && t > a + 1).sort((x, y) => x - y)[0];
+  return { a, b: next ?? jpDur(vid) };
+}
+const jpPlaying = () => JP.ready && [1, 3].includes(JP.yt.getPlayerState?.());
+const jpNow = () => (JP.ready ? JP.yt.getCurrentTime?.() || 0 : 0);
+function jpPause() { try { if (JP.ready) JP.yt.pauseVideo(); } catch {} }
+
+// Load (or switch) the video. play = start playing at t; else just show it ready at t.
+function jpLoad(vid, t, play) {
+  t = Math.max(0, Math.floor(t || 0));
+  if (JP.yt && JP.vid === vid && JP.ready) { JP.yt.seekTo(t, true); if (play) JP.yt.playVideo(); return; }
+  if (JP.yt && JP.ready) { JP.vid = vid; JP.ready = false; JP.yt[play ? "loadVideoById" : "cueVideoById"]({ videoId: vid, startSeconds: t }); return; }
+  if (JP.yt) { JP.pending = { vid, t, play }; return; } // still starting up: done once it's ready
+  JP.vid = vid;
+  const create = () => {
+    if (!document.getElementById("jpyt")) return;
+    JP.yt = new YT.Player("jpyt", {
+      videoId: vid,
+      playerVars: { rel: 0, modestbranding: 1, playsinline: 1, iv_load_policy: 3, start: t, autoplay: play ? 1 : 0 },
+      events: {
+        onReady: () => { JP.ready = true; JP.yt.setPlaybackRate(JP.rate); const p = JP.pending; JP.pending = null; if (p) jpLoad(p.vid, p.t, p.play); if (view === "bench") renderBench(); },
+        onStateChange: (e) => {
+          if (e.data === YT.PlayerState.CUED || e.data === YT.PlayerState.PLAYING) {
+            JP.ready = true; JP.vid = JP.yt.getVideoData?.().video_id || JP.vid;
+            const p = JP.pending; JP.pending = null;
+            if (p) jpLoad(p.vid, p.t, p.play);
+          }
+          const d = JP.yt.getDuration?.();
+          if (d && !JP.dur[JP.vid]) { JP.dur[JP.vid] = d; if (view === "bench") renderBench(); }
+          jpPaint();
+        },
+        onError: (e) => {
+          const why = e.data === 100 ? "This video was removed or made private." : [101, 150].includes(e.data) ? "The uploader doesn't allow this video to play outside YouTube." : "This video won't play here.";
+          const box = document.querySelector(".jp-video");
+          if (box && !box.querySelector(".player-err")) box.insertAdjacentHTML("beforeend", `<div class="player-err"><p>${why}</p><a href="https://www.youtube.com/watch?v=${JP.vid}" target="_blank" rel="noopener">Open on YouTube ↗</a><p class="muted">Try another video under “Watch this step in”.</p></div>`);
+        },
+      },
+    });
+  };
+  if (window.YT?.Player) create();
+  else { const prev = window.onYouTubeIframeAPIReady; window.onYouTubeIframeAPIReady = () => { prev?.(); create(); }; }
+}
+
+// Every 250 ms while the player is open: move the playhead, keep the time and Play/Pause right, loop the step.
+function jpTick() {
+  clearInterval(JP.timer);
+  JP.timer = setInterval(() => {
+    if (view !== "bench" || !document.querySelector(".jp")) { clearInterval(JP.timer); JP.timer = null; return; }
+    if (JP.loop && jpPlaying() && JP.range && JP.vid === JP.range.vid) {
+      const t = jpNow();
+      if (t >= JP.range.b - 0.2 || t < JP.range.a - 2) JP.yt.seekTo(JP.range.a, true);
+    }
+    jpPaint();
+  }, 250);
+}
+function jpPaint() {
+  const t = jpNow(), d = jpDur(JP.vid);
+  const h = document.querySelector(".jp [data-rh]");
+  if (h) h.style.left = Math.min(100, (t / d) * 100) + "%";
+  const tm = document.querySelector(".jp [data-time]");
+  if (tm) tm.textContent = fmtTime(t);
+  const pp = document.querySelector('.jp [data-jp="pp"]');
+  if (pp) { const on = jpPlaying(); pp.textContent = on ? "❚❚ Pause" : "▶ Play"; pp.setAttribute("aria-label", on ? "Pause" : "Play"); }
+}
+
 function renderBench() {
   const el = $("#bench");
   if (!el) return;
@@ -234,25 +315,28 @@ function renderBench() {
   const ids = benchVideos();
   const title = esc(projectTitle());
   const carTxt = esc(carName(state.car) || carLabel(state.car));
-  const bar = (mid) => `<div class="bn-bar"><button class="ghost" data-bn="back" aria-label="Back to the job">‹<span class="lbl"> Job</span></button>${mid}</div>`;
 
   if (!ids.length) {
-    el.innerHTML = `${bar(`<h2 class="grow">${title}</h2>`)}
-      <div class="bn-empty card"><h2>No video steps yet</h2><p class="muted">Open the job, pick a repair video and tap <b>📸 Fetch screenshots</b>. The Workbench builds its job steps from every video you do that for.</p>
+    try { JP.yt?.destroy(); } catch {}
+    Object.assign(JP, { yt: null, vid: null, ready: false });
+    el.innerHTML = `<div class="bn-bar"><button class="ghost" data-bn="back" aria-label="Back to the job">‹<span class="lbl"> Job</span></button><h2 class="grow">${title}</h2></div>
+      <div class="bn-empty card"><h2>No video steps yet</h2><p class="muted">Open the job, pick a repair video and tap <b>📸 Fetch screenshots</b>. The steps of every video you do that for show up here, in order.</p>
       <button class="primary" data-bn="back">Open the job</button></div>`;
     return wireBench(el, []);
+  }
+  // The player lives in a fixed spot; only the parts around it are redrawn, so the video keeps playing.
+  if (!el.querySelector(".jp")) {
+    try { JP.yt?.destroy(); } catch {}
+    Object.assign(JP, { yt: null, vid: null, ready: false, ab: null });
+    el.innerHTML = `<div class="bn-bar" data-jp-bar></div><div data-jp-alert></div>
+      <div class="jp"><section class="jp-main"><div class="jp-video"><div id="jpyt"></div></div><div class="jp-ctl" data-jp-ctl></div></section>
+      <aside class="jp-side" aria-label="Job steps" data-jp-side></aside></div>`;
   }
   const synced = benchSynced();
   const multi = ids.length > 1;
   clearTimeout(renderBench.tick);
   if (benchSyncing) renderBench.tick = setTimeout(() => view === "bench" && benchSyncing && renderBench(), 1000);
   const secs = benchSyncing ? Math.round((Date.now() - benchSyncing.t0) / 1000) : 0;
-  const syncLabel = benchStale() ? "🔗 Sync again (videos changed)" : `🔗 Sync other videos`;
-  // Before syncing: one button where "Same step, other videos" goes.
-  const syncCard = () => benchSyncing
-    ? `<div class="bn-sync"><b><span class="spinner"></span>Matching steps across ${ids.length} videos… ${secs}s</b><span class="muted">Keep working; this step stays on screen.</span></div>`
-    : `<div class="bn-sync"><span class="muted">See this step in your other ${ids.length - 1} video${ids.length === 2 ? "" : "s"} and compare them. One quick AI pass lines up their steps.</span>
-        <button class="primary" data-bn="sync">${syncLabel}</button></div>`;
 
   const steps = benchSteps();
   state.bench ||= { i: 0, done: [] };
@@ -260,220 +344,198 @@ function renderBench() {
   b.i = Math.max(0, Math.min(b.i || 0, steps.length - 1));
   const i = b.i;
   const step = steps[i];
-  const vid = shownVid(step);
-  const own = refsIn(step, vid);
-  const nFrames = state.breakdowns[vid].data.steps.length;
-  const saved = benchFrameOf(vid, i);
-  const f = saved != null && saved < nFrames ? saved : own[0]?.s ?? 0;
-  const fs = vStep(vid, f) || {};
-  const inStep = own.some((r) => r.s === f);
+  // Keep the video that's on screen if it shows this step; else the one you prefer for it.
+  const vid = JP.vid && ids.includes(JP.vid) && refsIn(step, JP.vid).length ? JP.vid : shownVid(step);
+  const r0 = refsIn(step, vid)[0];
+  const fs = (r0 && vStep(vid, r0.s)) || {};
   const v = vTitle(vid);
   const done = new Set(b.done || []);
   const parts = state.parts || [];
   const got = parts.filter((x) => x.got).length;
   const partsTxt = state.partsDone ? "Parts ✓" : parts.length ? `Parts ${got}/${parts.length}${got === parts.length ? " ✓" : ""}` : "Parts";
   const last = i === steps.length - 1;
-  const othersAll = byRating(ids.filter((id) => id !== vid)); // ♥ favorite first, then by your ratings
-  // Synced: only the videos that show this step get a card; the rest are named in one line.
-  const others = synced ? othersAll.filter((id) => refsIn(step, id).length) : othersAll;
-  const skipped = synced ? othersAll.filter((id) => !refsIn(step, id).length) : [];
-  const skipLine = skipped.length ? `<div class="muted bn-skip">Not in ${skipped.map((id) => `Video ${vNum(id)}`).join(", ")}</div>` : "";
-  const unread = jobVideosUnread();
-  const readMore = unread.length ? `<div class="bn-sync"><span class="muted">${unread.length} more video${unread.length === 1 ? "" : "s"} in this job ${unread.length === 1 ? "has" : "have"} no steps yet, so ${unread.length === 1 ? "it isn't" : "they aren't"} compared.</span>
-    <button data-bn="readmore">📋 Read ${unread.length === 1 ? "its" : "their"} steps</button></div>` : "";
-  // Every screenshot of this job step, from every video that shows it (current video first).
-  const views = [vid, ...othersAll].flatMap((id) => refsIn(step, id).filter((r) => orderedPhotos(id, vStep(id, r.s), r.s).length).map((r) => [id, r.s]));
-  const nViews = views.reduce((n, [id, k]) => n + orderedPhotos(id, vStep(id, k), k).length, 0);
-  const vcount = (st) => ids.filter((id) => refsIn(st, id).length).length;
-  const countTxt = (st) => (synced ? `<span class="muted nw">${vcount(st)} video${vcount(st) === 1 ? "" : "s"}</span>` : "");
+  const range = jpRange(steps, i, vid);
+  JP.range = range && { ...range, vid };
+  const dur = jpDur(vid);
+  const pct = (t) => `${Math.max(0, Math.min(100, (t / dur) * 100)).toFixed(2)}%`;
+  const marks = steps.map((st) => jpT(st, vid)).filter((t) => t != null);
 
-  const stepList = (mode) => mode === "video"
-    ? `<ol class="bn-steps">${state.breakdowns[vid].data.steps.map((s, k) => `
-        <li><button class="bn-step${k === f ? " on" : ""}" data-vstep="${k}"><span class="grow">${k + 1}. ${esc(s.title)}</span><span class="muted">${fmtTime(s.t)}</span></button></li>`).join("")}</ol>`
-    : `<ol class="bn-steps">${steps.map((st, k) => `
-        <li><button class="bn-step${k === i ? " on" : ""}${done.has(k) ? " done" : ""}" data-step="${k}" aria-current="${k === i}">
-          <span class="mark">${done.has(k) ? "✓" : k === i ? "●" : ""}</span><span class="grow">${k + 1}. ${esc(st.title)}</span>
-          ${countTxt(st)}</button></li>`).join("")}</ol>`;
-
-  const otherCard = (id) => {
-    const r = refsIn(step, id)[0];
-    return r
-      ? `<button class="bn-other" data-use="${id}" title="Use Video ${vNum(id)} for this step">${hasShot(id, r.s) ? `<div class="shot">${frameHtml(id, r.s)}</div>` : ""}<span>V${vNum(id)} · ${hasShot(id, r.s) ? "" : "▶ "}${fmtTime(vStep(id, r.s)?.t)}${rateBadge(id) ? `<br><span class="rated">${rateBadge(id)}</span>` : ""}</span></button>`
-      : `<div class="bn-other none"><span>V${vNum(id)} · not in this video${vTitle(id).stage ? `<br><span class="muted">${esc(vTitle(id).stage)}</span>` : ""}</span></div>`;
-  };
-
-  el.innerHTML = `
-    <div class="bn-bar">
+  el.querySelector("[data-jp-bar]").innerHTML = `
       <button class="ghost" data-bn="back" aria-label="Back to the job">‹<span class="lbl"> Job</span></button>
       <div class="bn-title grow"><b>${title}</b><span class="muted"> · ${carTxt}</span></div>
-      <button class="bn-pick" data-bn="list" aria-haspopup="dialog">${synced || !multi ? "Job step" : "Step"} ${i + 1} of ${steps.length} ▾</button>
-      <span class="grow bn-sp"></span>
-      ${multi && !SHARE ? (benchSyncing ? `<button class="wide-only" disabled><span class="spinner"></span><span class="lbl"> Comparing…</span></button>`
-        : synced && !benchStale() ? `<button class="wide-only" data-bn="resync" title="Run the AI comparison again">🔄<span class="lbl"> Re-compare</span></button>`
-        : `<button class="primary wide-only" data-bn="sync">🔗 Compare ${ids.length}<span class="lbl"> videos</span></button>`) : ""}
-      <button class="wide-only" data-bn="parts">🔩 ${partsTxt}</button>
+      <button data-bn="parts">🔩 <span class="lbl">${partsTxt}</span></button>
       <button class="wide-only" data-bn="notes">📝 Notes</button>
-      ${item?.status === "fixed" ? `<button class="wide-only" data-bn="status" title="Fixed. Tap to change">✅ Fixed ▾</button>` : `<button class="wide-only" data-bn="fixed">✅ Fixed</button>`}
-      <button class="ghost" data-bn="menu" aria-label="More">⋯</button>
-    </div>
-    ${benchErr && !synced && !benchSyncing ? `<div class="alert bn-alert"><b>⚠</b><span>Couldn't match the videos (${esc(benchErr)}). Showing Video ${vNum(vid)}'s own steps. <button class="quiet" data-bn="sync">Try again</button></span></div>` : ""}
-    <div class="bn-grid">
-      <aside class="bn-rail" aria-label="Job steps"><div class="muted">${synced ? "Job steps" : `Video ${vNum(vid)} steps`}</div>${stepList("job")}</aside>
-      <section class="bn-main">
-        <div class="bn-tabs" role="tablist" aria-label="Videos">${ids.map((id) => `<button role="tab" data-use="${id}" aria-selected="${id === vid}">${isFav(id) ? "♥ " : ""}Video ${vNum(id)}${synced && !refsIn(step, id).length ? " —" : ""}</button>`).join("")}</div>
-        <div class="bn-photo shot" data-bn="play" role="button" tabindex="0" aria-label="Play the video from here">${frameHtml(vid, f, { big: true })}</div>
-        ${(() => { const all = orderedPhotos(vid, fs, f); return all.length > 1 ? `<div class="bn-extra" aria-label="All photos of this video step, in video order">${all.map((x) => `<button class="bn-fr${x.main ? " on" : ""}" ${x.main ? `data-bn="play"` : `data-xpk="${x.key}"`} aria-label="Photo at ${fmtTime(x.t)}"><img src="${photos[x.key]}" alt="" /><span class="vtag">${fmtTime(x.t)}</span></button>`).join("")}<span class="muted">📷 ${all.length}</span></div>` : ""; })()}
-        <div class="bn-cap row"><span class="muted grow">${isFav(vid) ? "♥ " : ""}Video ${vNum(vid)} · ${esc(v.channel || v.title || "")} · ${fmtTime(fs.t)}${inStep ? "" : ` · <b>video step ${f + 1}: ${esc(fs.title)}</b>`} · tap to play</span>
-          ${SHARE ? "" : `<button class="bn-reshoot" data-reshoot="${esc(vid)}:${f}" aria-label="Try this screenshot again">↻ Retake</button>`}
-          ${SHARE ? "" : `<button class="bn-reshoot" data-reshoot="${esc(vid)}" aria-label="Take Video ${vNum(vid)}'s screenshots again">↻ All</button>`}
-          ${SHARE ? "" : `<button class="bn-rate" data-bn="rate" aria-label="Rate Video ${vNum(vid)}">${!rateOf(vid).video && !rateOf(vid).shots ? `${isFav(vid) ? "♥ " : ""}☆ Rate` : rateBadge(vid)}</button>`}</div>
-        ${synced && nViews > 1 ? `<div class="bn-views" aria-label="Every photo of this step"><span class="muted">${nViews} photos of this step</span>
-          <div class="bn-frames">${views.map(([id, k]) => orderedPhotos(id, vStep(id, k), k).map((x) => x.main
-            ? `<button class="bn-fr mine${id === vid && k === f ? " on" : ""}" data-view="${id}:${k}" aria-label="Video ${vNum(id)} at ${fmtTime(x.t)}">${frameHtml(id, k)}<span class="vtag">V${vNum(id)}</span></button>`
-            : `<button class="bn-fr mine" data-xview="${id}:${k}:${x.key}" aria-label="Your photo, Video ${vNum(id)} at ${fmtTime(x.t)}"><img src="${photos[x.key]}" alt="" /><span class="vtag">V${vNum(id)}📷</span></button>`).join("")).join("")}</div></div>` : ""}
-        <div class="bn-strip">
-          <button data-flip="-1" aria-label="Previous frame" ${f <= 0 ? "disabled" : ""}>‹</button>
-          <div class="bn-frames">${state.breakdowns[vid].data.steps.map((s, k) => !hasShot(vid, k) ? "" :
-            `<button class="bn-fr${k === f ? " on" : ""}${own.some((r) => r.s === k) ? " mine" : ""}" data-frame="${k}" aria-label="Frame at ${fmtTime(s.t)}">${frameHtml(vid, k)}</button>`).join("") || `<span class="muted bn-nofr">Video step ${f + 1} of ${nFrames} · no screenshots yet</span>`}</div>
-          <button data-flip="1" aria-label="Next frame" ${f >= nFrames - 1 ? "disabled" : ""}>›</button>
+      ${item?.status === "fixed" ? `<button class="wide-only" data-bn="status" title="Fixed. Tap to change">✅ Fixed ▾</button>` : `<button class="wide-only" data-bn="fixed">✅ Mark fixed</button>`}
+      <button class="ghost" data-bn="menu" aria-label="More">⋯</button>`;
+  el.querySelector("[data-jp-alert]").innerHTML = benchErr && !synced && !benchSyncing
+    ? `<div class="alert bn-alert"><b>⚠</b><span>Couldn't match the videos (${esc(benchErr)}). Showing Video ${vNum(vid)}'s own steps. <button class="quiet" data-bn="sync">Try again</button></span></div>` : "";
+
+  // "Watch this step in": every video that shows this step, at its time. Before the videos are
+  // matched, each video has its own steps, so this offers the match instead.
+  const unread = jobVideosUnread();
+  const srcs = synced ? ids.filter((id) => refsIn(step, id).length) : [vid];
+  const srcHtml = `<div class="jp-src"><span class="muted">${synced ? "Watch this step in" : `Video ${vNum(vid)}`}:</span>
+      ${srcs.map((id) => `<button class="chip" data-use="${id}" aria-pressed="${id === vid}">${isFav(id) ? "♥ " : ""}${esc(vTitle(id).channel || `Video ${vNum(id)}`)} · ${fmtTime(jpT(step, id))}</button>`).join("")}
+      ${multi && !SHARE ? (benchSyncing ? `<span class="muted"><span class="spinner"></span>Matching steps across ${ids.length} videos… ${secs}s</span>`
+        : !synced || benchStale() ? `<button class="primary" data-bn="sync">🔗 ${benchStale() ? "Match the videos again" : `Match the steps of all ${ids.length} videos`}</button>` : "") : ""}
+      ${unread.length && !SHARE ? `<button data-bn="readmore">📋 Read the steps of ${unread.length} more video${unread.length === 1 ? "" : "s"}</button>` : ""}</div>`;
+
+  el.querySelector("[data-jp-ctl]").innerHTML = `
+      <div class="ruler" data-ruler aria-label="Timeline: tap to jump">
+        <div class="ruler__parts">${marks.map((t) => `<i style="left:${pct(t)}"></i>`).join("")}</div>
+        ${range ? `<div class="ruler__loop${JP.loop ? "" : " is-off"}" style="left:${pct(range.a)};width:${pct(range.b - range.a)}"><span class="ruler__h ruler__h--s"></span><span class="ruler__h ruler__h--e"></span></div>` : ""}
+        <div class="ruler__head" data-rh></div></div>
+      <div class="ruler__ticks">${[0, 0.25, 0.5, 0.75, 1].map((f, k) => `<span class="${k === 4 ? "is-end" : ""}" style="left:${f * 100}%">${fmtTime(dur * f)}</span>`).join("")}</div>
+      <div class="deck-bar">
+        <div class="deck-bar__row deck-bar__tr">
+          <button class="sq" data-jp="skip" data-d="-5" aria-label="Back 5 seconds">−5</button>
+          <button class="sq" data-jp="skip" data-d="5" aria-label="Forward 5 seconds">+5</button>
+          <button class="primary deck-bar__pp" data-jp="pp" aria-label="Play">▶ Play</button>
         </div>
-        <h2 class="bn-h">${i + 1} · ${esc(step.title)}</h2>
-        <div>${esc(step.detail || fs.detail || "")}</div>
+        <div class="deck-bar__mid"><div class="seg seg-sm" role="group" aria-label="Speed">${JP_SPEEDS.map(([r, l]) => `<button data-jp="rate" data-v="${r}" aria-pressed="${JP.rate === r}" aria-selected="${JP.rate === r}">${l}</button>`).join("")}</div></div>
+        <button class="deck-bar__loop${JP.loop ? " is-on" : ""}" data-jp="loop" aria-pressed="${JP.loop}">⟲ Loop</button>
+        <div class="deck-bar__row deck-bar__nav">
+          <button class="sq" data-go-step="${i - 1}" aria-label="Previous step" ${i === 0 ? "disabled" : ""}>‹</button>
+          <span class="deck-bar__n"><span class="lbl">Step </span>${i + 1} / ${steps.length}</span>
+          <button class="sq" data-go-step="${i + 1}" aria-label="Next step" ${last ? "disabled" : ""}>›</button>
+          <span class="deck-bar__t" data-time aria-label="Time in the video">0:00</span>
+        </div>
+        <div class="loopgrp__se"><button data-jp="setA" title="Loop starts here">[ Start</button><button data-jp="setB" title="Loop ends here">End ]</button></div>
+      </div>
+      <div class="deck-meta">
+        <div class="deck-meta__txt"><span class="deck-meta__t">${isFav(vid) ? "♥ " : ""}${esc(v.title || `Video ${vNum(vid)}`)}</span><span class="muted">${esc(v.channel || "")}${multi ? ` · Video ${vNum(vid)} of ${ids.length}` : ""}</span></div>
+        ${SHARE ? "" : `<button class="sm" data-bn="save">⭐ Save photo</button><button class="sm" data-bn="rate">${!rateOf(vid).video && !rateOf(vid).shots ? "☆ Rate" : rateBadge(vid)}</button>`}
+        <a class="btnlike sm" href="https://www.youtube.com/watch?v=${vid}&t=${Math.floor(range?.a || 0)}s" target="_blank" rel="noopener">YouTube</a>
+      </div>
+      ${srcHtml}`;
+
+  // Right side: this step, then every step in order.
+  const stepRow = (st, k) => {
+    const sv = refsIn(st, vid).length ? vid : shownVid(st);
+    const r = refsIn(st, sv)[0];
+    const img = r && hasShot(sv, r.s) ? `<img src="${photos[shotKey(sv, r.s)]}" alt="" onerror="this.remove()" />` : "";
+    return `<li><button class="jp-row${k === i ? " on" : ""}${done.has(k) ? " done" : ""}" data-step="${k}" aria-current="${k === i}">
+      <span class="jp-thumb">${img}<span class="jp-n">${k + 1}</span></span>
+      <span class="jp-txt"><b>${esc(st.title)}</b><span class="muted">▶ ${fmtTime(jpT(st, sv))}${multi ? ` · ${esc(vTitle(sv).channel || `Video ${vNum(sv)}`)}` : ""}</span></span>
+      ${done.has(k) ? `<span class="jp-done" aria-label="Done">✓</span>` : ""}</button></li>`;
+  };
+  const tools = benchTools([step]);
+  el.querySelector("[data-jp-side]").innerHTML = `
+      <section class="card jp-step">
+        <div class="row"><span class="chip on">Step ${i + 1}</span><span class="muted grow">${range ? `${fmtTime(range.a)} – ${fmtTime(range.b)}` : ""}</span></div>
+        <h2>${esc(step.title)}</h2>
+        ${step.detail || fs.detail ? `<p>${esc(step.detail || fs.detail)}</p>` : ""}
         ${fs.look_at ? `<div class="look">👀 ${esc(fs.look_at)}</div>` : ""}
         ${fs.warning ? `<div class="gotcha">⚠️ ${esc(fs.warning)}</div>` : ""}
-        ${step.tools?.length ? `<div class="tags">${step.tools.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div>` : ""}
-        ${othersAll.length ? `<div class="bn-others narrow-only">
-          <div class="row"><b class="grow">Same step, other videos</b>${synced ? `<button class="quiet" data-bn="compare">Compare ›</button>` : ""}</div>
-          ${synced ? `<div class="bn-other-row">${others.map(otherCard).join("")}</div>${others.length ? "" : `<div class="muted">No other video shows this step.</div>`}${skipLine}` : syncCard()}</div>` : ""}
-        ${readMore ? `<div class="narrow-only">${readMore}</div>` : ""}
-        <div class="bn-nav">
-          <button class="big" data-go-step="${i - 1}" ${i === 0 ? "disabled" : ""}>${i === 0 ? "‹ Back" : `‹ Step ${i}`}</button>
-          ${last ? `<button class="primary big" data-bn="finish">✓ Finish job</button>` : `<button class="primary big" data-next>Step ${i + 2} ›</button>`}
-        </div>
+        ${tools.length ? `<div class="tags">${tools.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div>` : ""}
+        ${SHARE ? "" : last ? `<button class="primary big" data-bn="finish">✓ Finish job</button>` : `<button class="primary big" data-next>✓ Done · next step</button>`}
       </section>
-      <aside class="bn-side" aria-label="Same step, other videos">
-        ${othersAll.length ? `<div class="row"><span class="muted grow">Same step, other videos</span>${synced ? `<button class="quiet" data-bn="compare">Compare</button>` : ""}</div>
-          ${synced ? `<div class="bn-side-list">${others.map(otherCard).join("")}</div>${others.length ? "" : `<div class="muted">No other video shows this step.</div>`}${skipLine}` : syncCard()}` : ""}
-          ${readMore}
-        ${benchTools([step]).length ? `<div><b>🧰 Tools</b><div class="tags">${benchTools([step]).map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div></div>` : ""}
-        <div class="row"><button data-bn="save">⭐ Save this photo</button></div>
-      </aside>
-    </div>
-    <button class="bn-drawer narrow-only" data-bn="drawer"><span class="grab"></span><span class="row"><b class="grow">🔩 ${partsTxt}</b><span class="muted">🧰 Tools · 📝 Notes</span></span></button>`;
-  wireBench(el, steps, { i, vid, f, step, stepList });
-  el.querySelector(".bn-fr.on")?.scrollIntoView({ block: "nearest", inline: "center" });
+      <div class="row jp-steps-h"><h2 class="grow">Steps</h2><span class="muted">${done.size} of ${steps.length} done</span></div>
+      <ol class="jp-steps">${steps.map(stepRow).join("")}</ol>`;
+
+  wireBench(el, steps, { i, vid, step, range });
+  if (!JP.yt || JP.vid !== vid) jpLoad(vid, range?.a ?? 0, false);
+  else if (JP.ready && JP.vid === vid && !jpPlaying() && range && (jpNow() < range.a - 1 || jpNow() > range.b + 1)) JP.yt.seekTo(range.a, true);
+  jpTick(); jpPaint();
+  el.querySelector(".jp-row.on")?.scrollIntoView({ block: "nearest" });
   fetchMissing(ids.flatMap((id) => stepsKeys(id, state.breakdowns[id].data.steps)), () => view === "bench" && renderBench());
 }
 
 function wireBench(el, steps, ctx = {}) {
-  const { i, vid, f, step, stepList } = ctx;
+  const { i, vid, step, range } = ctx;
   const b = state.bench;
+  // Go to a step and play it from its start (in the video on screen if it shows that step).
   const goStep = (k) => {
     if (k < 0 || k >= steps.length) return;
-    b.i = k; b.at = Date.now();
-    if (!benchSynced()) (b.last ||= {})[vid] = k;
-    save(); renderBench();
-    el.scrollTo?.({ top: 0 }); scrollTo({ top: 0 });
+    b.i = k; b.at = Date.now(); JP.ab = null;
+    save();
+    const nv = refsIn(steps[k], vid).length ? vid : shownVid(steps[k]);
+    jpLoad(nv, jpT(steps[k], nv) ?? 0, true);
+    if (JP.ready || !JP.yt) JP.vid = nv;
+    renderBench();
   };
-  const frame = (k) => { setBenchFrame(vid, i, k); save(); renderBench(); };
-  const flip = (d) => { const n = state.breakdowns[vid].data.steps.length; frame(Math.max(0, Math.min(n - 1, f + d))); };
-  // Switch video. Synced: same job step, and the frame you left that video on. Before syncing each
-  // video has its own steps, so you go back to the step you were on in it.
-  const use = (id, k = null) => {
-    b.last ||= {};
-    if (!benchSynced()) { b.last[vid] = i; b.i = b.last[id] ?? b.i; }
-    b.vid = id; b.at = Date.now();
-    if (k != null) setBenchFrame(id, b.i, k);
-    save(); renderBench();
+  // Switch video, same step.
+  const use = (id) => {
+    b.vid = id; b.at = Date.now(); JP.ab = null;
+    save();
+    jpLoad(id, jpT(step, id) ?? 0, true);
+    if (JP.ready || !JP.yt) JP.vid = id;
+    renderBench();
   };
   const markDone = (k) => { b.done = [...new Set([...(b.done || []), k])]; };
 
-  el.querySelectorAll("[data-step]").forEach((n) => (n.onclick = () => { closeSheet(); goStep(+n.dataset.step); }));
+  el.querySelectorAll("[data-step]").forEach((n) => (n.onclick = () => goStep(+n.dataset.step)));
   el.querySelectorAll("[data-go-step]").forEach((n) => (n.onclick = () => goStep(+n.dataset.goStep)));
   el.querySelectorAll("[data-next]").forEach((n) => (n.onclick = () => { markDone(i); goStep(i + 1); }));
-  el.querySelectorAll("[data-flip]").forEach((n) => (n.onclick = () => flip(+n.dataset.flip)));
-  // ↻ Retake (one step) / ↻ Screenshots (the whole video)
-  el.querySelectorAll("[data-reshoot]").forEach((n) => (n.onclick = (e) => {
-    e.stopPropagation();
-    const [rv, rs] = n.dataset.reshoot.split(":");
-    reshoot(rv, rs === undefined || rs === "" ? null : [+rs], n);
-  }));
-  el.querySelectorAll("[data-frame]").forEach((n) => (n.onclick = () => frame(+n.dataset.frame)));
-  el.querySelectorAll("[data-use]").forEach((n) => (n.onclick = () => use(n.dataset.use)));
-  el.querySelectorAll("[data-xpk]").forEach((n) => (n.onclick = () => stepViewer(vid, f, { pk: n.dataset.xpk, label: `${i + 1}. ${step.title} — your photo` })));
-  el.querySelectorAll("[data-xview]").forEach((n) => (n.onclick = () => {
-    const [id, k, ...pk] = n.dataset.xview.split(":");
-    stepViewer(id, +k, { pk: pk.join(":"), label: `${i + 1}. ${step.title} — Video ${vNum(id)}, your photo` });
-  }));
-  el.querySelectorAll("[data-view]").forEach((n) => (n.onclick = () => { const [id, k] = n.dataset.view.split(":"); use(id, +k); }));
+  el.querySelectorAll("[data-use]").forEach((n) => (n.onclick = () => (n.dataset.use === vid ? jpLoad(vid, range?.a ?? 0, true) : use(n.dataset.use))));
 
-  // swipe the big photo to flip frames
-  const ph = el.querySelector(".bn-photo");
-  if (ph) {
-    let x0 = null;
-    ph.addEventListener("touchstart", (e) => (x0 = e.touches[0].clientX), { passive: true });
-    ph.addEventListener("touchend", (e) => {
-      if (x0 == null) return;
-      const dx = e.changedTouches[0].clientX - x0;
-      x0 = null;
-      if (Math.abs(dx) > 50) { ph.dataset.swiped = "1"; flip(dx < 0 ? 1 : -1); }
-    });
-    ph.onkeydown = (e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), ph.click());
-  }
+  // player controls
+  el.querySelectorAll("[data-jp]").forEach((n) => (n.onclick = () => {
+    const a = n.dataset.jp;
+    if (!JP.ready && a !== "loop" && a !== "rate") return;
+    if (a === "pp") { if (jpPlaying()) JP.yt.pauseVideo(); else { const t = jpNow(); if (JP.loop && range && (t < range.a - 1 || t >= range.b - 0.3)) JP.yt.seekTo(range.a, true); JP.yt.playVideo(); } }
+    if (a === "skip") JP.yt.seekTo(Math.max(0, jpNow() + +n.dataset.d), true);
+    if (a === "rate") { JP.rate = +n.dataset.v; try { JP.yt?.setPlaybackRate(JP.rate); } catch {} return renderBench(); }
+    if (a === "loop") { JP.loop = !JP.loop; return renderBench(); }
+    if (a === "setA" || a === "setB") {
+      const t = Math.round(jpNow() * 10) / 10, cur = range || { a: 0, b: jpDur(vid) };
+      const ab = a === "setA" ? { a: Math.min(t, cur.b - 1), b: cur.b } : { a: cur.a, b: Math.max(t, cur.a + 1) };
+      JP.ab = { vid, i, ...ab }; JP.loop = true;
+      toast(`Loop ${fmtTime(ab.a)} – ${fmtTime(ab.b)}. Tap the step again to reset it.`);
+      return renderBench();
+    }
+    jpPaint();
+  }));
+  // tap the ruler to jump there
+  const ru = el.querySelector("[data-ruler]");
+  if (ru) ru.onclick = (e) => {
+    if (!JP.ready) return;
+    const r = ru.getBoundingClientRect();
+    const t = ((e.clientX - r.left) / r.width) * jpDur(vid);
+    // jumping out of the loop on purpose: follow it to the step that's there
+    if (range && JP.loop && (t < range.a || t > range.b)) {
+      const k = steps.map((st, kk) => [kk, jpT(st, vid)]).filter(([, tt]) => tt != null && tt <= t).sort((x, y) => y[1] - x[1])[0]?.[0];
+      if (k != null && k !== i) { b.i = k; JP.ab = null; save(); JP.yt.seekTo(t, true); return renderBench(); }
+    }
+    JP.yt.seekTo(t, true); jpPaint();
+  };
 
-  el.querySelectorAll("[data-bn]").forEach((n) => (n.onclick = (e) => {
+  el.querySelectorAll("[data-bn]").forEach((n) => (n.onclick = () => {
     const a = n.dataset.bn;
-    if (a === "back") return go("job");
+    if (a === "back") { jpPause(); return go("job"); }
     if (a === "sync" || a === "resync") return startSync();
     if (a === "readmore") return readMoreVideos(n);
-    if (a === "play") {
-      if (n.dataset.swiped) return delete n.dataset.swiped;
-      const s = vStep(vid, f);
-      return stepViewer(vid, f, { label: `${i + 1}. ${step.title}` });
+    if (a === "save") {
+      // the step photo nearest to where the video is
+      const own = refsIn(step, vid), t = jpNow();
+      const k = (own.map((r) => r.s).filter((s) => (vStep(vid, s)?.t || 0) <= t + 1).pop()) ?? own[0]?.s;
+      return k != null && saveStep(vid, k);
     }
-    if (a === "save") return saveStep(vid, f);
     if (a === "rate") return openRate(vid);
-    if (a === "list") return openSheet(`<div class="sheet-h"><h2 class="grow">Job steps</h2><button data-close aria-label="Close">✕</button></div>
-      <div class="sheet-body">${stepList(benchSynced() ? benchListMode : "job")}</div>
-      ${!benchSynced() ? "" : `<div class="seg seg-sm sheet-foot" role="tablist"><button role="tab" data-lmode="job" aria-selected="${benchListMode === "job"}">Job steps</button><button role="tab" data-lmode="video" aria-selected="${benchListMode === "video"}">Video ${vNum(vid)} only</button></div>`}`,
-      (ev) => {
-        const t = ev.target.closest("button");
-        if (!t) return;
-        if (t.dataset.lmode) { benchListMode = t.dataset.lmode; closeSheet(); return el.querySelector("[data-bn=list]").click(); }
-        if (t.dataset.step) { closeSheet(); goStep(+t.dataset.step); }
-        if (t.dataset.vstep) {
-          const k = +t.dataset.vstep;
-          const js = steps.findIndex((st) => refsIn(st, vid).some((r) => r.s === k));
-          closeSheet();
-          if (js >= 0 && js !== i) b.i = js;
-          setBenchFrame(vid, b.i, k);
-          save(); renderBench();
-        }
-      });
     if (a === "status") { const it = state.library?.find((p) => p.id === state.currentId); return it && openMoveSheet(it); }
     if (a === "compare") return benchSynced() ? openCompare(steps, i) : startSync();
-    if (a === "drawer" || a === "parts" || a === "notes") return openPartsSheet(a === "notes");
+    if (a === "parts" || a === "notes") return openPartsSheet(a === "notes");
     if (a === "fixed" || a === "finish") {
       if (a === "finish") markDone(i);
       const item = state.library?.find((p) => p.id === state.currentId);
       if (a === "fixed" || (b.done || []).length >= steps.length || confirm(`Mark “${projectTitle()}” fixed? (${steps.length - (b.done || []).length} step(s) not ticked)`)) {
         b.done = steps.map((_, k) => k);
         if (item) setStatus(item, "fixed"); else addToLibrary("fixed");
-        save();
+        save(); jpPause();
         return go("home");
       }
       return save();
     }
     if (a === "menu") {
       const item0 = state.library?.find((p) => p.id === state.currentId);
-      const yt = `https://www.youtube.com/watch?v=${vid}&t=${Math.floor(vStep(vid, f)?.t || 0)}s`;
-      return openSheet(`<div class="sheet-h"><h2 class="grow">Workbench</h2><button data-close aria-label="Close">✕</button></div>
+      return openSheet(`<div class="sheet-h"><h2 class="grow">${title(item0)}</h2><button data-close aria-label="Close">✕</button></div>
         <div class="sheet-body bn-menu">
           ${item0 ? `<button data-m="status">Status: ${esc(stageName(jobStage(item0)))} ▾</button>` : ""}
+          <button class="narrow-only" data-m="notes">📝 Notes</button>
           <button data-m="job">📋 Job page: videos, parts, step photos</button>
           <button data-m="home">🏠 Home board</button>
-          <a class="btnlike" href="${yt}" target="_blank" rel="noopener">▶ Video ${vNum(vid)} on YouTube at ${fmtTime(vStep(vid, f)?.t)} ↗</a>
-          ${benchVideos().length > 1 ? `<button data-m="resync">${benchSynced() ? "🔄 Match the videos' steps again" : "🔗 Sync other videos"}</button>` : ""}
+          ${benchSynced() ? `<button data-m="compare">🔍 Compare step ${i + 1} in every video</button>` : ""}
+          ${benchVideos().length > 1 ? `<button data-m="resync">${benchSynced() ? "🔄 Match the videos' steps again" : "🔗 Match the steps of all the videos"}</button>` : ""}
           <button data-m="reshoot">↻ Re-fetch Video ${vNum(vid)}'s screenshots</button>
           <button data-m="undo">↺ Untick every step</button>
           ${!benchSynced() && benchVideos().length > 1 ? benchVideos().filter((id) => id !== vid).map((id) => `<button data-m="vid:${id}">🎬 Show Video ${vNum(id)}'s steps · ${esc(vTitle(id).channel || "")}</button>`).join("") : ""}
@@ -481,17 +543,32 @@ function wireBench(el, steps, ctx = {}) {
         const m = ev.target.closest("[data-m]")?.dataset.m;
         if (!m) return;
         closeSheet();
-        if (m === "status") { closeSheet(); return openMoveSheet(item0); }
-        if (m === "job") go("job");
-        else if (m === "home") go("home");
+        if (m === "status") return openMoveSheet(item0);
+        if (m === "notes") return openPartsSheet(true);
+        if (m === "job") { jpPause(); go("job"); }
+        else if (m === "home") { jpPause(); go("home"); }
+        else if (m === "compare") openCompare(steps, i);
         else if (m === "resync") startSync();
-        else if (m === "reshoot") { closeSheet(); reshoot(vid); }
+        else if (m === "reshoot") reshoot(vid);
         else if (m === "undo") { b.done = []; save(); renderBench(); }
-        else if (m.startsWith("vid:")) use(m.slice(4));
+        else if (m.startsWith("vid:")) { const id = m.slice(4); (b.last ||= {})[vid] = i; b.i = b.last[id] ?? 0; use(id); }
       });
     }
   }));
+  function title(it) { return esc(it?.title || projectTitle()); }
 }
+
+// Keys while the player is open: space play/pause, ← → 5 s, ↑ ↓ step.
+document.addEventListener("keydown", (e) => {
+  if (view !== "bench" || !document.querySelector(".jp") || /input|textarea|select/i.test(e.target.tagName) || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (document.querySelector("#sheet:not(.hidden), #lightbox:not(.hidden)")) return;
+  const k = { " ": "pp", ArrowLeft: "-5", ArrowRight: "5", ArrowUp: "up", ArrowDown: "down" }[e.key];
+  if (!k) return;
+  e.preventDefault();
+  if (k === "pp") return document.querySelector('.jp [data-jp="pp"]')?.click();
+  if (k === "up" || k === "down") return document.querySelector(`.jp [data-go-step="${(state.bench?.i || 0) + (k === "up" ? -1 : 1)}"]`)?.click();
+  document.querySelector(`.jp [data-jp="skip"][data-d="${k}"]`)?.click();
+});
 
 function openCompare(steps, i) {
   const step = steps[i];
@@ -511,7 +588,7 @@ function openCompare(steps, i) {
     }).join("")}</div>`, (e) => {
     const u = e.target.closest("[data-use]")?.dataset.use;
     const p = e.target.closest("[data-play]")?.dataset.play;
-    if (u) { state.bench.vid = u; state.bench.at = Date.now(); save(); closeSheet(); renderBench(); }
+    if (u) { state.bench.vid = u; state.bench.at = Date.now(); save(); closeSheet(); jpLoad(u, jpT(step, u) ?? 0, true); JP.vid = u; JP.ab = null; renderBench(); }
     else if (p) { const [id, k] = p.split(":"); stepViewer(id, +k, { label: `${i + 1}. ${step.title} — Video ${vNum(id)}` }); }
   });
   wireRate($("#sheet")); // the Workbench behind redraws (new order) when the sheet closes
@@ -523,7 +600,7 @@ function openRate(vid) {
   openSheet(`<div class="sheet-h"><h2 class="grow">Rate Video ${vNum(vid)}</h2><button data-close aria-label="Close">✕</button></div>
     <div class="sheet-body"><div class="muted">${esc(v.title || "")}${v.channel ? ` · ${esc(v.channel)}` : ""}</div>
       ${rateHtml(vid)}
-      <p class="muted">Your ♥ favorite is the video the Workbench opens on. Your stars put the better videos first under Same step, other videos. Tap a star again to clear it.</p></div>`, () => {});
+      <p class="muted">Your ♥ favorite is the video the player opens on. Your stars put the better videos first under Same step, other videos. Tap a star again to clear it.</p></div>`, () => {});
   wireRate($("#sheet"));
 }
 
