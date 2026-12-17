@@ -319,7 +319,7 @@ function renderBench() {
   if (!ids.length) {
     try { JP.yt?.destroy(); } catch {}
     Object.assign(JP, { yt: null, vid: null, ready: false });
-    el.innerHTML = `<div class="bn-bar"><button class="ghost" data-bn="back" aria-label="Back to the job">‹<span class="lbl"> Job</span></button><h2 class="grow">${title}</h2></div>
+    el.innerHTML = `<div class="bn-bar"><button data-bn="back" aria-label="Job page">📋<span class="lbl"> Job page</span></button><h2 class="grow">${title}</h2></div>
       <div class="bn-empty card"><h2>No video steps yet</h2><p class="muted">Open the job, pick a repair video and tap <b>📸 Fetch screenshots</b>. The steps of every video you do that for show up here, in order.</p>
       <button class="primary" data-bn="back">Open the job</button></div>`;
     return wireBench(el, []);
@@ -361,8 +361,8 @@ function renderBench() {
   const marks = steps.map((st) => jpT(st, vid)).filter((t) => t != null);
 
   el.querySelector("[data-jp-bar]").innerHTML = `
-      <button class="ghost" data-bn="back" aria-label="Back to the job">‹<span class="lbl"> Job</span></button>
-      <div class="bn-title grow"><b>${title}</b><span class="muted"> · ${carTxt}</span></div>
+      <button data-bn="back" aria-label="Job page: diagnosis, videos, parts list">📋<span class="lbl"> Job page</span></button>
+      <span class="grow"></span>
       <button data-bn="parts">🔩 <span class="lbl">${partsTxt}</span></button>
       <button class="wide-only" data-bn="notes">📝 Notes</button>
       ${item?.status === "fixed" ? `<button class="wide-only" data-bn="status" title="Fixed. Tap to change">✅ Fixed ▾</button>` : `<button class="wide-only" data-bn="fixed">✅ Mark fixed</button>`}

@@ -262,24 +262,97 @@ function wireDrag(card, root, find) {
   card.addEventListener("click", (e) => { if (dragging) { e.stopPropagation(); e.preventDefault(); } }, true);
 }
 
-// Header ▶ button: the job in the player = the open job if it has video steps, else the
-// one you worked on last that has them. Its name shows on the button (wide screens).
+// The job the player would show: the open job if it has video steps, else the one you worked on
+// last that has them.
 function benchJob() {
   const lib = state.library || [];
   const cur = lib.find((p) => p.id === state.currentId);
   if (cur && Object.keys(state.breakdowns || {}).length && cur.status !== "fixed") return cur;
   return lib.filter((p) => p.status !== "fixed" && hasSteps(p)).sort((a, b) => lastTouched(b) - lastTouched(a))[0] || (cur && Object.keys(state.breakdowns || {}).length ? cur : null);
 }
-function paintBenchBtn() {
-  const b = document.getElementById("benchBtn");
-  if (!b) return;
-  const p = SHARE ? null : benchJob();
-  b.classList.toggle("hidden", !p);
-  if (!p) return;
-  const t = p.title.length > 26 ? p.title.slice(0, 25) + "…" : p.title;
-  b.innerHTML = `▶ <span class="lbl">${esc(t)}</span>`;
-  b.title = `Play the steps: ${p.title}`;
-  b.setAttribute("aria-label", `Play the steps: ${p.title}`);
-  b.setAttribute("aria-current", String(view === "bench"));
-  b.onclick = () => (p.id === state.currentId ? go("bench") : openProject(p, "bench"));
+
+/* ---------------- Job menu (top right): switch jobs from any screen ----------------
+   The header button names the job you're in (or would resume). Tapping it lists every job by
+   stage, Ready to wrench first, with step progress. Picking one opens its player at the step you
+   stopped on (its job page if it has no steps yet). */
+const MENU_STAGES = ["ready", "parts", "figure", "fixed"];
+let jobMenuQ = "";
+function menuJob() {
+  const lib = state.library || [];
+  return lib.find((p) => p.id === state.currentId) || benchJob() || resumeJob(lib);
 }
+function jobCar(p) {
+  const c = (state.cars || []).find((x) => x.id === p.carId);
+  return c ? carLabel(c) : "";
+}
+function paintJobMenuBtn() {
+  const b = document.getElementById("jobMenuBtn");
+  if (!b) return;
+  const p = SHARE ? null : menuJob();
+  b.classList.toggle("hidden", SHARE || !(state.library || []).length);
+  const title = p ? p.title : "Pick a job";
+  const sub = p ? [jobCar(p), stageName(jobStage(p))].filter(Boolean).join(" · ") : `${(state.library || []).length} jobs`;
+  b.innerHTML = `<span class="jmb-t"><b>${esc(title)}</b><small>${esc(sub)}</small></span><span aria-hidden="true">▾</span>`;
+  b.setAttribute("aria-label", `Jobs. Current: ${title}`);
+}
+function jobMenuRows() {
+  const q = jobMenuQ.trim().toLowerCase();
+  const cur = menuJob();
+  const jobs = (state.library || []).filter((p) => !q || `${p.title} ${jobCar(p)}`.toLowerCase().includes(q));
+  if (!jobs.length) return `<p class="muted jm-empty">No jobs match “${esc(jobMenuQ)}”.</p>`;
+  return MENU_STAGES.map((k) => {
+    const list = jobs.filter((p) => jobStage(p) === k).sort((a, b) => lastTouched(b) - lastTouched(a));
+    if (!list.length) return "";
+    return `<div class="jm-grp">${stageName(k)} <span class="count">${list.length}</span></div>` + list.map((p) => {
+      const s = p.snapshot || {};
+      const n = jobStepCount(s);
+      const at = Math.min(n, s.bench?.done?.length || 0);
+      const vid = jobVid(s);
+      const meta = k === "fixed" ? "Fixed" : n ? `Step ${Math.min(n, (s.bench?.i || 0) + 1)} of ${n}` : "No steps yet";
+      const on = cur && p.id === cur.id;
+      return `<button class="jm-row" data-jm="${esc(p.id)}"${on ? ' aria-current="true"' : ""}>
+        ${vid ? `<img class="jm-thumb" src="https://i.ytimg.com/vi/${esc(vid)}/mqdefault.jpg" alt="" loading="lazy">` : `<span class="jm-thumb jm-none">🔧</span>`}
+        <span class="jm-txt"><b>${esc(p.title)}</b><small>${esc([jobCar(p), meta].filter(Boolean).join(" · "))}</small>
+          ${n && k !== "fixed" ? `<span class="jm-bar"><i style="width:${Math.round((at / n) * 100)}%"></i></span>` : ""}</span>
+        <span class="jm-on" aria-hidden="true">${on ? "✓" : ""}</span></button>`;
+    }).join("");
+  }).join("");
+}
+function openJobMenu() {
+  const m = document.getElementById("jobMenu");
+  if (!m.classList.contains("hidden")) return closeJobMenu();
+  const lib = state.library || [];
+  m.innerHTML = `<div class="jm-scrim" data-jm-close></div>
+    <div class="jm-pop" role="dialog" aria-label="Your jobs">
+      <div class="jm-h"><h2 class="grow">Your jobs</h2><span class="muted">${lib.length} job${lib.length === 1 ? "" : "s"}</span><button class="ghost" data-jm-close aria-label="Close">✕</button></div>
+      ${lib.length > 4 ? `<input id="jmQ" type="search" placeholder="🔍 Find a job or car" value="${esc(jobMenuQ)}" aria-label="Find a job" />` : ""}
+      <div class="jm-list">${jobMenuRows()}</div>
+      <div class="jm-foot"><button class="primary" data-jm-new>＋ New job</button><button data-jm-go="home">See the board</button></div>
+      <button class="quiet jm-all" data-jm-go="jobs">Full list: sort, share, delete</button>
+    </div>`;
+  m.classList.remove("hidden");
+  document.getElementById("jobMenuBtn").setAttribute("aria-expanded", "true");
+  const qi = document.getElementById("jmQ");
+  if (qi) qi.oninput = () => { jobMenuQ = qi.value; m.querySelector(".jm-list").innerHTML = jobMenuRows(); };
+  m.onclick = (e) => {
+    if (e.target.closest("[data-jm-close]")) return closeJobMenu();
+    if (e.target.closest("[data-jm-new]")) { closeJobMenu(); return newRepair(); }
+    const g = e.target.closest("[data-jm-go]");
+    if (g) { closeJobMenu(); return go(g.dataset.jmGo); }
+    const r = e.target.closest("[data-jm]");
+    if (r) { closeJobMenu(); openJob(lib.find((p) => p.id === r.dataset.jm)); }
+  };
+}
+function closeJobMenu() {
+  const m = document.getElementById("jobMenu");
+  if (!m || m.classList.contains("hidden")) return;
+  m.classList.add("hidden");
+  m.innerHTML = "";
+  document.getElementById("jobMenuBtn")?.setAttribute("aria-expanded", "false");
+}
+// Open a job where you'd work on it: the player if it has steps, else its job page.
+function openJob(p) {
+  if (!p) return;
+  openProject(p, hasSteps(p) ? "bench" : "job");
+}
+addEventListener("keydown", (e) => { if (e.key === "Escape") closeJobMenu(); });

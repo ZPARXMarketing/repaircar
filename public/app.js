@@ -153,10 +153,6 @@ const sub = (key, head, body, def = false) =>
   `<details class="sub" data-sec="${esc(key)}" ${isOpen(key, def)}><summary><span class="grow">${head}</span></summary><div class="sub-body">${body}</div></details>`;
 const openSec = (id) => { const d = $(`#${id} > details.sec`); if (d) d.open = true; };
 
-$("#collapseAll").onclick = () => {
-  document.querySelectorAll("details.sec, details.sub, #intake").forEach((d) => (d.open = false));
-  scrollTo({ top: 0, behavior: "smooth" });
-};
 
 const md = (s = "") =>
   esc(s)
@@ -1597,7 +1593,7 @@ function renderProject() {
   if ($("#markOpen")) $("#markOpen").onclick = () => setStatus(item, "in_progress");
   if ($("#openBench")) $("#openBench").onclick = () => go("bench");
   if ($("#jobStatus")) $("#jobStatus").onclick = () => openMoveSheet(item);
-  paintBenchBtn();
+  paintJobMenuBtn();
 }
 
 // Every repair lives in the Library from its first diagnosis, so nothing can be lost.
@@ -2807,7 +2803,7 @@ function renderAll() {
   renderParts();
   renderBreakdown();
   renderHome();
-  paintBenchBtn();
+  paintJobMenuBtn();
   if (view === "bench") renderBench();
 }
 
@@ -2825,9 +2821,10 @@ function showView(v) {
   if (v === "cars") { $("#intake").open = true; renderGarage(); }
   if (v === "jobs") renderLibrary();
   if (v !== "bench") jpPause();
-  const tab = v === "cars" || v === "jobs" ? v : "home";
+  closeJobMenu();
+  const tab = v === "cars" ? "cars" : v === "job" || v === "bench" ? "job" : v === "home" ? "home" : "";
   document.querySelectorAll(".tabs [data-tab]").forEach((b) => b.setAttribute("aria-current", b.dataset.tab === tab ? "page" : "false"));
-  paintBenchBtn();
+  paintJobMenuBtn();
   scrollTo({ top: 0 });
 }
 function go(v) {
@@ -2836,14 +2833,23 @@ function go(v) {
   showView(v);
 }
 addEventListener("popstate", () => { closeSheet(); showView(hashView()); });
-$("#homeBtn").onclick = () => go("home");
 $("#spendBtn").onclick = () => { const b = $("#spendBtn"); if (!b.dataset.state && !b.classList.contains("hidden")) toast(b.title.replace(" Tap to refresh.", ""), 6000); loadSpend(); };
 $("#loginBtn").onclick = async () => {
   if (!LOGGED_IN) { if (await login()) { toast("🔓 Logged in on this device"); bootSync(); } }
   else if (confirm("Log out on this device?")) logout();
 };
-$("#carsBtn").onclick = () => go("cars");
-document.querySelectorAll(".tabs [data-tab]").forEach((b) => (b.onclick = () => go(b.dataset.tab)));
+$("#jobMenuBtn").onclick = () => openJobMenu();
+// Job tab: the job you're in (player if it has steps), else the one to resume, else the job menu.
+function goJob() {
+  const lib = state.library || [];
+  const cur = lib.find((p) => p.id === state.currentId);
+  if (cur) return go(hasSteps(cur) || Object.keys(state.breakdowns || {}).length ? "bench" : "job");
+  const p = menuJob();
+  if (p) return openJob(p);
+  if (lib.length) return openJobMenu();
+  newRepair();
+}
+document.querySelectorAll(".tabs [data-tab]").forEach((b) => (b.onclick = () => (b.dataset.tab === "job" ? goJob() : go(b.dataset.tab))));
 
 // migrate older saves (one video, photos in localStorage)
 state.breakdowns ||= {};
