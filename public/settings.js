@@ -14,7 +14,7 @@ const AI_JOBS = [
   { key: "video", label: "Reading a video's steps", what: "Watches the video and writes each step and its time.", kind: "video" },
   { key: "photo", label: "Picking step photos", what: "Looks at frames from the video and picks the one that shows the part. YouTube only shares small preview frames, so a smarter mode picks better but can't make them sharper (🖥 Sharper on a computer takes full-size ones).", kind: "photo" },
   { key: "parts", label: "Parts & prices", what: "Lists parts and rough price ranges.", kind: "text" },
-  { key: "steps", label: "Matching steps across videos", what: "Lines up the same step in different videos (Workbench).", kind: "text" },
+  { key: "steps", label: "Matching steps across videos", what: "Lines up the same step in different videos (job player).", kind: "text" },
 ];
 // 🔍 Thorough photos (PR 43) is parked: Jeremy (2026-12-05) asked to hide it and keep the code for later.
 // true brings back the Settings switch, and app.js only uses state.thorough while this is true.

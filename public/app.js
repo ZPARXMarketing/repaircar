@@ -1004,7 +1004,7 @@ function toggleFav(vid) {
   state.fav = isFav(vid) ? null : vid;
   if (state.fav) (state.bench ||= { i: 0, done: [] }).vid = vid; // the Workbench switches to it now
   save();
-  toast(state.fav ? "♥ Favorite – the Workbench opens on this video" : "Favorite cleared");
+  toast(state.fav ? "♥ Favorite – the player opens on this video" : "Favorite cleared");
 }
 
 /* ---------------- breakdown (one tab per video) ---------------- */
@@ -1587,7 +1587,7 @@ function renderProject() {
         ${item ? `<button class="quiet" id="jobStatus" aria-label="Change status">${item.status === "fixed" ? "✅" : "🔧"} ${esc(stageName(jobStage(item)))} ▾</button> <span class="muted">· auto-saved to Saved jobs</span>` : ""}
       </div>
       <div class="row">
-        ${Object.keys(state.breakdowns || {}).length ? `<button class="primary" id="openBench">🧰 Open Workbench</button>` : ""}
+        ${Object.keys(state.breakdowns || {}).length ? `<button class="primary" id="openBench">▶ Play the steps</button>` : ""}
         ${item?.status === "fixed" ? `<button id="markOpen">Reopen</button>` : `<button id="markFixed">✅ Mark fixed</button>`}
       </div>
     </div>
@@ -2811,10 +2811,10 @@ function renderAll() {
   if (view === "bench") renderBench();
 }
 
-/* ---------------- views: Home (board) · Job page · Workbench · Cars ----------------
-   The URL hash keeps the view, so the back button / back swipe goes Workbench → Job → Home. */
+/* ---------------- views: Home (board) · Job page · Job player ("bench") · Cars · All jobs ----------------
+   The URL hash keeps the view, so the back button / back swipe goes player → Job → Home. */
 let view = "home";
-const VIEWS = ["home", "job", "bench", "cars"];
+const VIEWS = ["home", "job", "bench", "cars", "jobs"];
 const hashView = () => { const h = location.hash.slice(1); return VIEWS.includes(h) ? h : "home"; };
 function showView(v) {
   view = v;
@@ -2823,6 +2823,10 @@ function showView(v) {
   if (v === "job") refreshJobRates();
   if (v === "bench") renderBench(); // stays on the step and photo you left
   if (v === "cars") { $("#intake").open = true; renderGarage(); }
+  if (v === "jobs") renderLibrary();
+  if (v !== "bench") jpPause();
+  const tab = v === "cars" || v === "jobs" ? v : "home";
+  document.querySelectorAll(".tabs [data-tab]").forEach((b) => b.setAttribute("aria-current", b.dataset.tab === tab ? "page" : "false"));
   paintBenchBtn();
   scrollTo({ top: 0 });
 }
@@ -2839,6 +2843,7 @@ $("#loginBtn").onclick = async () => {
   else if (confirm("Log out on this device?")) logout();
 };
 $("#carsBtn").onclick = () => go("cars");
+document.querySelectorAll(".tabs [data-tab]").forEach((b) => (b.onclick = () => go(b.dataset.tab)));
 
 // migrate older saves (one video, photos in localStorage)
 state.breakdowns ||= {};

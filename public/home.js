@@ -2,7 +2,7 @@
 // "Pick up where you left off" on top, then the jobs as a board:
 //   Figure out → Get parts → Ready to wrench → Fixed
 // Cards move on their own: picking a fix (or Replace a part) moves a job to Get parts, having every
-// part moves it to Ready, finishing the last Workbench step (or ✅ Mark fixed) moves it to Fixed.
+// part moves it to Ready, finishing the last step in the player (or ✅ Mark fixed) moves it to Fixed.
 // Phone: stage pills, one stage at a time. Wider screens (iPad): four columns.
 // Loaded before app.js; only defines functions (app.js owns state and calls these).
 
@@ -93,6 +93,16 @@ function stageLine(p) {
   return ["All parts ✓", at || (n ? `${n} steps` : "no video steps yet"), s.problem?.time ? `~${s.problem.time}` : ""].filter(Boolean).join(" · ");
 }
 
+// The video a job shows on its card: the one you play it with, your ♥ favorite, or its first video.
+function jobVid(s = {}) {
+  const bds = Object.keys(s.breakdowns || {});
+  return [s.bench?.vid, s.fav].find((v) => v && bds.includes(v)) || bds[0] || s.videoSets?.[0]?.videos?.[0]?.id || "";
+}
+function resumeStepTitle(s, k) {
+  const st = s.jobSteps?.steps?.[k] || Object.values(s.breakdowns || {}).map((b) => b.data?.steps?.[k]).find(Boolean);
+  return st?.title || "";
+}
+
 function homeJobs() {
   const all = state.library || [];
   const car = homeView.car !== "all" && (state.cars || []).find((c) => c.id === homeView.car);
@@ -124,17 +134,26 @@ function renderHome() {
     return wireHome(el, by);
   }
 
+  // Video cards (like Practice Vault / Trick Lab): the job's video thumbnail on top, title and one line
+  // under it, square buttons on the right. Fixed jobs are short rows without the picture.
   const card = (p) => {
     const s = p.snapshot || {};
     const st = jobStage(p);
     const cur = p.id === state.currentId;
-    const action = st === "ready" ? (hasSteps(p) ? `<button class="primary" data-bench="${esc(p.id)}">Start in Workbench</button>` : `<button data-open="${esc(p.id)}">Find videos</button>`)
-      : st !== "fixed" && s.bench && hasSteps(p) ? `<button data-bench="${esc(p.id)}">Workbench ▶</button>` : "";
+    const vid = jobVid(s);
+    const n = jobStepCount(s);
+    const tag = st === "figure" ? "Diagnose" : s.bench && n ? `Step ${Math.min(n, (s.bench.i || 0) + 1)} / ${n}` : n ? `${n} steps` : "";
+    const play = st !== "fixed" && hasSteps(p);
     return `<li class="kcard ${st}${cur ? " on" : ""}" data-drag="${esc(p.id)}">
-      <div class="kcard-main" role="button" tabindex="0" data-open="${esc(p.id)}" aria-label="Open ${esc(p.title)}">
-        <div class="kcard-title"><b>${esc(p.title)}</b>${homeView.car === "all" && cars.length > 1 ? `<span class="tag">${esc(carLabel(s.car))}</span>` : ""}</div>
-        <div class="muted">${esc(stageLine(p))}</div>
-      </div><div class="kcard-act">${action}<button class="quiet kmove" data-move="${esc(p.id)}" aria-label="Change status of ${esc(p.title)}">Status ▾</button></div></li>`;
+      ${st !== "fixed" ? `<div class="kthumb" data-open="${esc(p.id)}" aria-hidden="true">${vid ? `<img src="https://i.ytimg.com/vi/${esc(vid)}/mqdefault.jpg" alt="" loading="lazy" onerror="this.remove()" />` : `<span class="muted">No video yet</span>`}${tag ? `<span class="ktag">${esc(tag)}</span>` : ""}</div>` : ""}
+      <div class="kcard-body">
+        <div class="kcard-main" role="button" tabindex="0" data-open="${esc(p.id)}" aria-label="Open ${esc(p.title)}">
+          <b class="kcard-t">${esc(p.title)}</b>
+          <span class="muted">${homeView.car === "all" && cars.length > 1 ? `${esc(carLabel(s.car))} · ` : ""}${esc(stageLine(p))}</span>
+        </div>
+        <button class="sq kmove" data-move="${esc(p.id)}" aria-label="Change status of ${esc(p.title)}" title="Status">▾</button>
+        ${play ? `<button class="sq primary" data-bench="${esc(p.id)}" aria-label="Play the steps of ${esc(p.title)}" title="Play the steps">▶</button>` : ""}
+      </div></li>`;
   };
   const col = ([k, label]) => {
     const list = by[k];
@@ -153,11 +172,19 @@ function renderHome() {
     ${cars.length > 1 ? `<div class="car-filter" role="tablist" aria-label="Which car">
       <button class="chip" role="tab" data-hcar="all" aria-pressed="${homeView.car === "all"}">All cars</button>
       ${cars.map((c) => `<button class="chip" role="tab" data-hcar="${esc(c.id)}" aria-pressed="${homeView.car === c.id}">${esc(carLabel(c))}</button>`).join("")}</div>` : ""}
-    ${res ? `<div class="resume">
-      <div class="grow"><div class="muted">Pick up where you left off</div>
+    ${res ? (() => { const rv = jobVid(rs), at = rs.bench && rn ? Math.min(rn, (rs.bench.i || 0) + 1) : 0; return `<div class="resume">
+      <div class="kthumb resume-pic" data-resume="${esc(res.id)}" aria-hidden="true">${rv ? `<img src="https://i.ytimg.com/vi/${esc(rv)}/mqdefault.jpg" alt="" onerror="this.remove()" />` : ""}${at ? `<span class="ktag">Step ${at} / ${rn}</span>` : ""}</div>
+      <div class="resume-txt">
+        <div class="muted resume-k">Pick up where you left off</div>
         <h2>${esc(res.title)}</h2>
-        <div class="muted">${esc(carLabel(rs.car))} · ${esc(rs.bench && rn ? `step ${Math.min(rn, (rs.bench.i || 0) + 1)} of ${rn}` : stageName(jobStage(res)))}</div></div>
-      <button class="primary big" data-resume="${esc(res.id)}">Resume ▶</button></div>` : ""}
+        <div class="muted">${esc(carLabel(rs.car))} · ${esc(at ? `step ${at}: ${resumeStepTitle(rs, at - 1)}` : stageName(jobStage(res)))}</div>
+        ${rn ? `<div class="resume-bar" aria-hidden="true"><i style="width:${Math.round(((rs.bench?.done || []).length / rn) * 100)}%"></i></div>` : ""}
+        <div class="row resume-act">
+          <button class="primary" data-resume="${esc(res.id)}">▶ ${at ? `Resume at step ${at}` : hasSteps(res) ? "Play the steps" : "Open the job"}</button>
+          <button data-open="${esc(res.id)}">Job page</button>
+          <button data-rparts="${esc(res.id)}">🔩 Parts</button>
+        </div>
+      </div></div>`; })() : ""}
     ${jobs.length ? `
       <div class="stage-pills" role="tablist" aria-label="Stage">${STAGES.map(([k, l]) =>
         `<button class="chip" role="tab" data-drop="${k}" data-stage="${k}" aria-selected="${homeView.stage === k}">${l} <span class="count">${by[k].length}</span></button>`).join("")}</div>
@@ -181,6 +208,7 @@ function wireHome(el, by) {
   el.querySelectorAll("[data-move]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); openMoveSheet(find(b.dataset.move)); }));
   el.querySelectorAll("[data-drag]").forEach((n) => wireDrag(n, el, find));
   el.querySelectorAll("[data-resume]").forEach((b) => (b.onclick = () => { const p = find(b.dataset.resume); openProject(p, hasSteps(p) ? "bench" : "job"); }));
+  el.querySelectorAll("[data-rparts]").forEach((b) => (b.onclick = () => { const p = find(b.dataset.rparts); openProject(p, hasSteps(p) ? "bench" : "job"); openPartsSheet(false); }));
 }
 
 // Drag a card to another stage (mouse, pen or finger). Touch: hold the card a moment, then drag,
@@ -234,7 +262,7 @@ function wireDrag(card, root, find) {
   card.addEventListener("click", (e) => { if (dragging) { e.stopPropagation(); e.preventDefault(); } }, true);
 }
 
-// Header 🧰 button: the job on your workbench = the open job if it has video steps, else the
+// Header ▶ button: the job in the player = the open job if it has video steps, else the
 // one you worked on last that has them. Its name shows on the button (wide screens).
 function benchJob() {
   const lib = state.library || [];
@@ -249,9 +277,9 @@ function paintBenchBtn() {
   b.classList.toggle("hidden", !p);
   if (!p) return;
   const t = p.title.length > 26 ? p.title.slice(0, 25) + "…" : p.title;
-  b.innerHTML = `🧰 <span class="lbl">${esc(t)}</span>`;
-  b.title = `Workbench: ${p.title}`;
-  b.setAttribute("aria-label", `Open the Workbench: ${p.title}`);
+  b.innerHTML = `▶ <span class="lbl">${esc(t)}</span>`;
+  b.title = `Play the steps: ${p.title}`;
+  b.setAttribute("aria-label", `Play the steps: ${p.title}`);
   b.setAttribute("aria-current", String(view === "bench"));
   b.onclick = () => (p.id === state.currentId ? go("bench") : openProject(p, "bench"));
 }
