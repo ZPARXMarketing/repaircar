@@ -199,8 +199,7 @@ body[data-view="home"] main > :not(#home):not(#library) { display: none !importa
 body[data-view="jobs"] main > :not(#library) { display: none !important; }
 body[data-view="job"] #library { display: none !important; }
 body[data-view="cars"] main > :not(#intake), body[data-view="cars"] #modeBox { display: none !important; }
-body[data-view="bench"] main, body[data-view="bench"] > header { display: none !important; }
-#homeBtn, #carsBtn, body[data-view]:not([data-view="job"]) #collapseAll { display: none; }
+body[data-view="bench"] main { display: none !important; }
 
 /* ---------- three bottom tabs (Board · All jobs · Cars), same as Practice Vault ---------- */
 :root { --tab-h: 64px; }
@@ -261,7 +260,7 @@ input[type="checkbox"] { width: 24px; height: 24px; min-height: 0; padding: 0; m
 
 /* ---------- job player (was the Workbench): Practice Vault's player, steps on the right ---------- */
 #bench { max-width: 1440px; margin: 0 auto; padding: 0 var(--space-3) calc(var(--tab-h) + 24px); }
-.bn-bar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: var(--space-2); min-height: 64px; padding: var(--space-2) 72px var(--space-2) 0; margin-bottom: var(--space-3); background: var(--bg); border-bottom: 2px solid var(--line); }
+.bn-bar { display: flex; align-items: center; gap: var(--space-2); min-height: 60px; padding: var(--space-2) 0; margin-bottom: var(--space-3); background: var(--bg); border-bottom: 2px solid var(--line); }
 .bn-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wide-only { display: none !important; }
 .noshot { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-1); width: 100%; height: 100%; padding: var(--space-2); text-align: center; background: var(--surface); color: var(--ink-2); border: 2px dashed var(--line); border-radius: inherit; }
@@ -348,7 +347,7 @@ button.sm, .btnlike.sm { min-height: 36px; padding: 0 var(--space-2); font-size:
 .bn-menu > * { justify-content: flex-start; text-align: left; }
 .btnlike { display: flex; align-items: center; min-height: var(--target-min); padding: 0 var(--space-3); border: 2px solid var(--line); border-radius: var(--radius-md); background: var(--surface); color: var(--ink); font-weight: 500; text-decoration: none; }
 @media (max-width: 600px) { .bn-bar { gap: var(--space-1); } .bn-bar .lbl { display: none; } }
-@media (max-width: 600px) { header h1 .lbl, header #collapseAll { display: none; } header .row { flex-wrap: nowrap; } }
+@media (max-width: 600px) { header h1 .lbl { display: none; } header .row { flex-wrap: nowrap; } }
 
 /* ---------- busy buttons + AI activity meter (top right, next to Aa) ---------- */
 /* A busy button keeps readable text: dark ink on the plain surface, accent outline (was near-white on light blue in dark mode). */
@@ -360,7 +359,7 @@ button { -webkit-tap-highlight-color: transparent; }
 #aiMeter[data-state="failed"], #aiMeter .ai-bad { color: var(--danger); }
 #aiMeter[data-state="failed"] { border-color: var(--danger); }
 #aiMeter[data-state="done"] { color: var(--success); border-color: var(--success); }
-body.has-ai > header, body.has-ai .bn-bar { padding-right: 150px; }
+body.has-ai > header { padding-right: 150px; }
 #aiPanel { position: fixed; top: 64px; right: 12px; z-index: 41; width: min(380px, calc(100vw - 24px)); max-height: calc(100vh - 80px); overflow: auto; background: var(--surface); color: var(--ink); border: 2px solid var(--line); border-radius: var(--radius-lg); box-shadow: 0 8px 28px rgba(0,0,0,.35); }
 .ai-head { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3); border-bottom: 2px solid var(--line); }
 .ai-head .muted { white-space: nowrap; }
@@ -373,7 +372,7 @@ body.has-ai > header, body.has-ai .bn-bar { padding-right: 150px; }
 .ai-txt { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .ai-row button { flex: none; }
 .ai-foot { padding: var(--space-1) var(--space-3); text-align: right; }
-@media (max-width: 600px) { #aiMeter .ai-lbl { display: none; } header h1 { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; } body.has-ai > header, body.has-ai .bn-bar { padding-right: 124px; } }
+@media (max-width: 600px) { #aiMeter .ai-lbl { display: none; } header h1 { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; } body.has-ai > header { padding-right: 124px; } }
 /* while screenshots are taken the YouTube frame must never think it's hovered (that shows its ⏸ button) */
 .player-wrap.capturing iframe { pointer-events: none; }
 
@@ -391,9 +390,6 @@ button.fav.on { border-color: var(--accent); color: var(--accent); font-weight: 
 button.bn-rate { flex: none; font-size: 1em; white-space: nowrap; }
 .bn-sync { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); padding: var(--space-2) var(--space-3); border: 2px dashed var(--line); border-radius: var(--radius-md); }
 
-#benchBtn[aria-current="true"] { border-color: var(--accent); }
-#benchBtn .lbl { max-width: 16em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: bottom; }
-@media (max-width: 599px) { #benchBtn .lbl { display: none; } }
 
 /* ---------- Workbench: every photo of this step, from every video ---------- */
 .bn-views { display: flex; flex-direction: column; gap: 2px; }
@@ -475,3 +471,38 @@ button.bn-rate { flex: none; font-size: 1em; white-space: nowrap; }
 .man-bar kbd { display: inline-block; padding: 0 5px; border: 1px solid currentColor; border-radius: 4px; font: inherit; font-size: .8em; opacity: .8; }
 .man-btns .snapbtn { background: #fff; color: #000; border-color: #fff; font-weight: 700; }
 .new-vid { color: var(--accent); font-size: .875em; font-weight: 600; }
+
+/* ---------- Job menu (top right) ---------- */
+#jobMenuBtn { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; max-width: min(360px, 46vw); text-align: left; justify-content: space-between; padding-block: 4px; }
+#jobMenuBtn.hidden { display: none; }
+#jobMenuBtn[aria-expanded="true"] { border-color: var(--accent); }
+.jmb-t { display: flex; flex-direction: column; min-width: 0; line-height: 1.2; }
+.jmb-t b, .jmb-t small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jmb-t small { color: var(--ink-2); font-size: .75em; font-weight: 600; }
+#jobMenu { position: fixed; inset: 0; z-index: 14; }
+#jobMenu.hidden { display: none; }
+.jm-scrim { position: absolute; inset: 0; background: rgba(0,0,0,.3); }
+.jm-pop { position: absolute; top: 60px; right: 72px; width: min(440px, calc(100vw - 16px)); max-height: calc(100vh - 76px - var(--tab-h)); display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); background: var(--surface); color: var(--ink); border: 2px solid var(--line); border-radius: var(--radius-lg); box-shadow: 0 12px 32px rgba(0,0,0,.35); }
+.jm-h { display: flex; align-items: center; gap: var(--space-2); }
+.jm-h h2 { margin: 0; font-size: 1.125em; }
+.jm-list { overflow: auto; display: flex; flex-direction: column; margin: 0 calc(-1 * var(--space-3)); }
+.jm-grp { font-size: .75em; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--ink-2); padding: var(--space-3) var(--space-3) var(--space-1); }
+.jm-row { display: flex; align-items: center; gap: var(--space-2); min-height: 64px; width: 100%; padding: var(--space-2) var(--space-3); border: 0; border-top: 1px solid color-mix(in srgb, var(--line) 25%, transparent); border-radius: 0; background: none; color: inherit; text-align: left; font-weight: 400; }
+.jm-row[aria-current="true"] { background: color-mix(in srgb, var(--accent) 14%, transparent); box-shadow: inset 4px 0 0 var(--accent); }
+.jm-thumb { width: 72px; height: 41px; flex: none; object-fit: cover; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--ink) 10%, transparent); display: inline-flex; align-items: center; justify-content: center; }
+.jm-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.jm-txt b, .jm-txt small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jm-txt small { color: var(--ink-2); }
+.jm-bar { height: 5px; border-radius: 3px; background: color-mix(in srgb, var(--ink) 15%, transparent); overflow: hidden; }
+.jm-bar i { display: block; height: 100%; background: var(--accent); }
+.jm-on { width: 20px; font-weight: 700; color: var(--accent); }
+.jm-foot { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2); }
+.jm-all { align-self: center; }
+.jm-empty { padding: var(--space-3); }
+@media (max-width: 600px) {
+  #jobMenuBtn { flex: 1; max-width: none; }
+  header .hd-name { display: none; }
+  header .hd-l { flex: none; }
+  header .row:last-child { flex: 1; min-width: 0; justify-content: flex-end; }
+  .jm-pop { top: 56px; left: 8px; right: 8px; width: auto; }
+}
